@@ -5,7 +5,9 @@ import { createUI } from './ui/index.js';
 
 const sim = createSim();
 // A world must exist before the renderer/UI start; the UI's title screen can start a new one.
-if (!sim.load(localStorage.getItem('partyline.save') || '')) sim.newGame({ seed: 'party-line' });
+let saved = '';
+try { saved = localStorage.getItem('partyline.save') || ''; } catch (e) { saved = ''; } // storage may be blocked (sandboxed viewers)
+if (!sim.load(saved)) sim.newGame({ seed: 'party-line' });
 
 const canvas = document.getElementById('world');
 const renderer = createRenderer(canvas, sim);
