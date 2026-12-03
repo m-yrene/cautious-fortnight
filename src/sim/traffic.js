@@ -288,6 +288,7 @@ export function sampleFlows(S, n) {
     const co = node.type === 'co' ? node : coOf(S, node);
     if (!co) continue;
     let path = base.slice();
+    const coIndex = path.length - 1; // where the route reaches the CO (blocked flows stop here)
     let blocked = false;
     const blk = (co._bSw || 0) + (node._load ? node._load.block || 0 : 0);
     if (b.out) blocked = true;
@@ -309,7 +310,7 @@ export function sampleFlows(S, n) {
       if (hub) { for (const p of upPath(S, co, 'hub')) path.push(p); path.push(nodeCenter(hub)); }
     }
     const intensity = kind === 'data' ? Math.min(1, Math.log10(1 + (b.bbMbps || 1)) / 3.3) : 0.5;
-    out.push({ kind, path, blocked, intensity, tech: b.bbTech });
+    out.push({ kind, path, blocked, intensity, tech: b.bbTech, coIndex });
   }
   return out;
 }

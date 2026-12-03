@@ -205,7 +205,11 @@ export function createCameraController(canvas, sim, groundH) {
     },
     setToolActive(v) { toolActive = !!v; if (toolActive && drag && drag.button === 0) drag = null; },
     shake(v) { shakeAmp = Math.min(3, Math.max(shakeAmp, v || 0.6)); },
-    getView() { return { zoom: cur.zoom, target: { x: cur.x - 0.5, y: cur.z - 0.5 }, radius: VIEW_BASE / cur.zoom / 2, azimuth: cur.az, elevation: cur.el }; },
+    getView() {
+      // corners: viewport corners projected onto the y=0 ground plane, in tile coords (BL, BR, TR, TL)
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([nx, ny]) => { ndcToGround(nx, ny, cur, 0, g0); return [g0.x - 0.5, g0.z - 0.5]; });
+      return { zoom: cur.zoom, target: { x: cur.x - 0.5, y: cur.z - 0.5 }, radius: VIEW_BASE / cur.zoom / 2, azimuth: cur.az, elevation: cur.el, corners };
+    },
     get pxPerUnit() { return heightPx / (VIEW_BASE / cur.zoom); },
     state: cur,
   };
