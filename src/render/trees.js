@@ -10,6 +10,18 @@ export function createTrees(sim, U, terrain, group) {
   const M = sim.map;
   const byKind = [[], [], []];
   for (const t of M.trees) byKind[t[2]].push(t);
+  // extra render-only backyard trees (deterministic) so the suburbs feel leafy
+  {
+    let hs = 777;
+    const r = () => { hs = (hs * 48271) % 2147483647; return hs / 2147483647; };
+    for (let y = 0; y < M.H; y++) for (let x = 0; x < M.W; x++) {
+      const i = M.idx(x, y);
+      const a = r(), b = r(), c = r(), d = r();
+      if (M.zone[i] !== 1 || M.road[i] || M.terrain[i] !== 0 || (M.lotAt && M.lotAt[i] >= 0)) continue;
+      if (a > 0.3) continue;
+      byKind[b < 0.3 ? 0 : 1].push([x + 0.2 + c * 0.6, y + 0.2 + d * 0.6, b < 0.3 ? 0 : 1]);
+    }
+  }
   const m4 = new THREE.Matrix4(), s4 = new THREE.Matrix4();
   for (let k = 0; k < 3; k++) {
     const mesh = new THREE.InstancedMesh(geos[k], mat, Math.max(1, byKind[k].length));

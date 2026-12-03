@@ -152,7 +152,7 @@ function reports(ui) {
       if (probs._empty) { probs.replaceChildren(); probs._empty = false; }
       syncList(probs, ps, () => {
         const b = h('button.prob', h('span.sev'), h('span.prob-t'));
-        b.addEventListener('click', () => { const p = b._p; if (!p) return; ui.focus(p.x, p.y, 1); if (p.id != null && p.type) ui.select({ type: p.type, id: p.id }); });
+        b.addEventListener('click', () => { const p = b._p; if (!p) return; ui.focus(p.x, p.y, 1.4); if (p.id != null && p.type) ui.select({ type: p.type, id: p.id }); });
         return b;
       }, (b, p) => { b._p = p; b.children[0].className = 'sev s' + p.severity; setText(b.children[1], p.text); });
     }

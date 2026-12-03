@@ -42,7 +42,13 @@ export function createUI(root, sim, renderer) {
   };
 
   // ---------- selection / camera ----------
-  ui.focus = (x, y, zoom) => { if (Number.isFinite(x) && Number.isFinite(y)) R('focus', x, y, zoom); };
+  // zoomMin: zoom in to at least this level (never zooms the player out)
+  ui.focus = (x, y, zoomMin) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    let z;
+    if (zoomMin) { const v = R('getView'); z = v && Number.isFinite(v.zoom) ? Math.max(v.zoom, zoomMin) : zoomMin; }
+    R('focus', x, y, z);
+  };
   ui.select = (s) => {
     ui.selection = s || null;
     R('setSelection', ui.selection);
@@ -183,7 +189,7 @@ export function createUI(root, sim, renderer) {
     const items = news.slice(open ? -14 : -3).reverse();
     feed.replaceChildren(...items.map((n, i) => {
       const can = Number.isFinite(n.x) && Number.isFinite(n.ty);
-      const el = h(can ? 'button.news' : 'div.news', { class: 'k-' + (n.kind || 'news') + (i === 0 ? ' newest' : ''), onclick: can ? () => ui.focus(n.x, n.ty, 1) : null, tip: can ? 'Click to look' : null },
+      const el = h(can ? 'button.news' : 'div.news', { class: 'k-' + (n.kind || 'news') + (i === 0 ? ' newest' : ''), onclick: can ? () => ui.focus(n.x, n.ty, 1.2) : null, tip: can ? 'Click to look' : null },
         h('span.news-y', { text: String(Math.floor(n.y)) }), h('span.news-t', { text: n.text }));
       return el;
     }));
@@ -207,7 +213,7 @@ export function createUI(root, sim, renderer) {
       h('div.panel-head', h('h2', { text: 'Getting started' }), h('button.icon-btn', { 'aria-label': 'Dismiss', tip: 'Dismiss', onclick: () => { hints.remove(); hints = null; } }, icon('close'))),
       h('ol.hint-list', steps.map(([, t]) => h('li', glossText(t)))),
       h('div.btn-row',
-        co ? h('button.btn.btn-small', { onclick: () => { ui.select({ type: 'node', id: co.id }); ui.focus(co.x, co.y, 1); } }, icon('co'), 'Select Main Street CO') : null,
+        co ? h('button.btn.btn-small', { onclick: () => { ui.select({ type: 'node', id: co.id }); ui.focus(co.x + 0.5, co.y + 0.5, 1.4); } }, icon('co'), 'Select Main Street CO') : null,
         h('button.btn.btn-small.btn-ghost', { onclick: () => { hints.remove(); hints = null; } }, 'Got it')));
     layer.appendChild(hints);
   }
@@ -261,7 +267,7 @@ export function createUI(root, sim, renderer) {
   sim.on('autopause', () => { if (!ui.autoPaused) { ui.autoPaused = true; ui.prevSpeed = sim.state.time.speed || 1; } });
   sim.on('month', () => panels.month());
   sim.on('loaded', () => { if (!title.open) resetUI(); });
-  sim.on('disaster', d => { if (d && d.kind === 'quake') R('shake', Math.min(3, (d.mag || 6) - 4.5)); minimap.redraw(); });
+  sim.on('disaster', () => minimap.redraw()); // the renderer shakes the camera itself on quakes
 
   // ---------- keyboard ----------
   addEventListener('keydown', e => {

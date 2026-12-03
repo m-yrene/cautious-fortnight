@@ -41,7 +41,7 @@ export function createBlock(ui, opts = {}) {
 export function createInspector(ui) {
   const { sim, renderer } = ui;
   const title = h('h2.insp-title'), sub = h('div.insp-sub');
-  const btnGo = h('button.icon-btn', { tip: 'Go to', 'aria-label': 'Go to', onclick: () => { if (cur && cur.focus) ui.focus(cur.focus.x, cur.focus.y, 1); } }, icon('target'));
+  const btnGo = h('button.icon-btn', { tip: 'Go to', 'aria-label': 'Go to', onclick: () => { if (cur && cur.focus) ui.focus(cur.focus.x, cur.focus.y, 1.6); } }, icon('target'));
   const btnClose = h('button.icon-btn', { tip: 'Close (Esc)', 'aria-label': 'Close', onclick: () => ui.select(null) }, icon('close'));
   const extra = h('div.insp-extra');
   const bInterior = h('button.btn.btn-small', { onclick: () => sel && ui.openInterior(sel.id, cur ? cur.title : '') }, icon('eye'), 'View interior');

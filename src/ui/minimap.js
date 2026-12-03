@@ -71,10 +71,13 @@ export function createMinimap(ui) {
       const cx = v.x ?? (v.target && v.target.x), cy = v.y ?? (v.target && (v.target.y ?? v.target.z));
       if (Number.isFinite(cx) && Number.isFinite(cy)) {
         const r = Number.isFinite(v.radius) ? v.radius : Number.isFinite(v.zoom) ? Math.max(6, 40 / v.zoom) : 12;
-        g.strokeStyle = '#ffffff'; g.lineWidth = 2 / s * dpr;
-        g.strokeRect(cx - r, cy - r * 0.7, r * 2, r * 1.4);
-        g.strokeStyle = '#1f2a33'; g.lineWidth = 1 / s * dpr;
-        g.strokeRect(cx - r, cy - r * 0.7, r * 2, r * 1.4);
+        const az = Number.isFinite(v.azimuth) ? v.azimuth : 0;
+        g.save(); g.translate(cx, cy); g.rotate(-az + Math.PI / 4);
+        g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 2.2 / s * dpr;
+        g.strokeRect(-r * 1.3, -r, r * 2.6, r * 2);
+        g.strokeStyle = '#ffb000'; g.lineWidth = 1 / s * dpr;
+        g.strokeRect(-r * 1.3, -r, r * 2.6, r * 2);
+        g.restore();
       }
     }
   }
