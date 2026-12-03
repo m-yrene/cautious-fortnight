@@ -1,0 +1,176 @@
+// "VP of Network Architecture": the rules crews build by. Runs monthly.
+// Each rule can be off, alert the player (with a one-click fix), or act automatically.
+import { CABINETS, LINK_TIERS, PORT_SHELF, SWITCHES, CO_MAX_RECT } from '../config.js';
+import { inRect, fmtMoney, fmtPct } from './util.js';
+import { coOf, isLive } from './network.js';
+import { nextLinkTier } from './views.js';
+
+function cooldown(G, key, years) {
+  G.flags.cd = G.flags.cd || {};
+  const t = G.flags.cd[key];
+  if (t && G.time.year < t) return false;
+  G.flags.cd[key] = G.time.year + years;
+  return true;
+}
+
+function fixOrAlert(S, mode, key, years, alertDef, action, args) {
+  const G = S.state;
+  if (mode === 'off') return;
+  if (mode === 'auto') {
+    const r = S.act(action, args);
+    if (r.ok) { if (cooldown(G, 'auto:' + key, 0.25)) S.news(`Engineering: ${alertDef.title.toLowerCase()} — ${r.msg} (${fmtMoney(r.cost || 0)}).`, 'auto'); return; }
+    // couldn't afford: fall through to an alert
+  }
+  if (!cooldown(G, key, years)) return;
+  const est = S.estimate(action, args);
+  S.alert({ ...alertDef, choices: [{ key: 'fix', label: `${alertDef.fix} (${fmtMoney(est.cost || 0)})`, action, args }, { key: 'ok', label: 'Later' }] });
+}
+
+export function automation(S) {
+  const G = S.state, y = G.time.year, R = G.rules;
+  // ---- CO ports ----
+  for (const co of G.nodes) {
+    if (co.type !== 'co' || co.constructing) continue;
+    const used = co._portLines || 0;
+    if (used / co.ports > 0.93 || co._portsFull) {
+      const sw = SWITCHES[co.sw];
+      const shelves = Math.max(1, Math.ceil((used * 1.12 - co.ports) / PORT_SHELF));
+      if (co.ports + shelves * PORT_SHELF <= sw.maxPorts) {
+        fixOrAlert(S, R.autoPorts, 'ports' + co.id, 1, { kind: 'auto', title: `${co.name} Is Running Out of Ports`, text: `${used} of ${co.ports} line ports are in use. When they run out, new customers wait (and the regulator hears about it).`, terms: ['Universal Service', 'Central Office'], focus: { x: co.x, y: co.y }, fix: `Add ${shelves * PORT_SHELF} ports` }, 'upgradeNode', { id: co.id, what: 'ports', arg: shelves });
+      } else if (cooldown(G, 'swmax' + co.id, 2)) {
+        S.alert({ kind: 'auto', title: `${co.name}'s Switch Is Maxed Out`, text: `A ${sw.label} can't take more than ${sw.maxPorts} ports. Replace the switch or move customers to a new CO or DLC cabinets.`, focus: { x: co.x, y: co.y }, choices: [{ key: 'ok', label: 'OK' }] });
+      }
+      co._portsFull = false;
+    }
+    // modem bank
+    if (G.isp.enabled && co.modems > 0 && (co._bModem || 0) > 0.03) {
+      fixOrAlert(S, R.autoPorts, 'modem' + co.id, 1, { kind: 'auto', title: `${co.name}: Modem Bank Busy`, text: `Our ISP customers are getting busy signals ${fmtPct(co._bModem, 0)} of the time. They will leave for a rival ISP.`, terms: ['Modem Bank'], focus: { x: co.x, y: co.y }, fix: 'Add 96 modems' }, 'upgradeNode', { id: co.id, what: 'modems', arg: 96 });
+    }
+    if (co._dslFull && co.dslPorts > 0) {
+      fixOrAlert(S, R.autoPorts, 'dsl' + co.id, 1, { kind: 'auto', title: `${co.name}: DSL Ports Full`, text: 'Customers want DSL and the DSLAM is full.', terms: ['DSL'], focus: { x: co.x, y: co.y }, fix: 'Add 96 DSL ports' }, 'upgradeNode', { id: co.id, what: 'dsl', arg: 96 });
+      co._dslFull = false;
+    }
+  }
+  for (const c of G.nodes) if (c.type === 'cab' && c._dslFull && c.dslPorts > 0) {
+    fixOrAlert(S, R.autoPorts, 'dsl' + c.id, 1, { kind: 'auto', title: `${c.name}: DSL Ports Full`, text: 'Customers want DSL and the cabinet DSLAM is full.', terms: ['DSL'], focus: { x: c.x, y: c.y }, fix: 'Add 48 DSL ports' }, 'upgradeNode', { id: c.id, what: 'dsl', arg: 48 });
+    c._dslFull = false;
+  }
+  // ---- trunks & backhaul ----
+  for (const l of G.links) {
+    if (l.constructing || l.dmg) continue;
+    const a = S.nodeById.get(l.a);
+    if (a && a.type === 'cab' && (a.kind === 'sai' || a.kind === 'fdh')) continue;
+    const ld = l._load || {};
+    if ((ld.peakBlock || 0) > 0.01 || (ld.peakUtil || 0) > 0.92) {
+      const T = LINK_TIERS[l.tier];
+      let args;
+      if (l.units < T.maxUnits) args = { id: l.id, tier: l.tier, units: Math.min(T.maxUnits, l.units + Math.max(1, Math.ceil(l.units * 0.4))) };
+      else { const nt = nextLinkTier(S, l); if (!nt) continue; args = { id: l.id, tier: nt, units: 1 }; }
+      const name = a ? a.name : 'cable';
+      fixOrAlert(S, R.autoTrunks, 'trunk' + l.id, 0.75, { kind: 'auto', title: `${name}: Uplink Saturated`, text: `The ${T.label} × ${l.units} uplink is ${ld.peakBlock > 0.01 ? `blocking ${fmtPct(ld.peakBlock, 1)} of calls` : `running at ${fmtPct(ld.peakUtil, 0)}`} at the busy hour.`, terms: ['Busy Hour', 'Backhaul'], focus: { x: l.path[0][0], y: l.path[0][1] }, fix: `Upgrade to ${LINK_TIERS[args.tier].label} × ${args.units}` }, 'upgradeLink', args);
+    }
+  }
+  const hub = G.nodes.find(n => n.type === 'hub');
+  if (hub && hub._load) {
+    if ((hub._load.peakBlock || 0) > 0.01) {
+      const T = LINK_TIERS[hub.ldTier];
+      const args = hub.ldUnits < T.maxUnits ? { id: hub.id, what: 'ld', arg: { tier: hub.ldTier, units: Math.min(T.maxUnits, hub.ldUnits + Math.max(1, Math.ceil(hub.ldUnits * 0.5))) } } : { id: hub.id, what: 'ld', arg: { tier: nextLinkTier(S, { tier: hub.ldTier }) || hub.ldTier, units: 1 } };
+      fixOrAlert(S, R.autoTrunks, 'ld', 0.75, { kind: 'auto', title: 'Long-Distance Trunks Full', text: `Long-distance callers hear "all circuits are busy" ${fmtPct(hub._load.peakBlock, 1)} of the time at the busy hour.${y >= 1991 && !hub.meetMe ? ' Dial-up calls to rival ISPs ride these trunks too — a Meet-Me Room would take them off.' : ''}`, terms: ['T1', 'Busy Hour', 'Meet-Me Room'], focus: { x: hub.x, y: hub.y }, fix: 'Add long-distance trunks' }, 'upgradeNode', args);
+    }
+    if (y >= 1991 && (hub._load.peakUtil || 0) > 0.9 && (G._transitMb || 0) > 0.01) {
+      const tt = hub.transitTier || 't1';
+      const T = LINK_TIERS[tt];
+      const args = !hub.transitTier ? { id: hub.id, what: 'transit', arg: { tier: 't1', units: 1 } } : hub.transitUnits < T.maxUnits ? { id: hub.id, what: 'transit', arg: { tier: tt, units: Math.min(T.maxUnits, hub.transitUnits + Math.max(1, Math.ceil(hub.transitUnits * 0.5))) } } : { id: hub.id, what: 'transit', arg: { tier: nextLinkTier(S, { tier: tt }) || tt, units: 1 } };
+      fixOrAlert(S, R.autoTrunks, 'transit', 0.75, { kind: 'auto', title: 'Internet Transit Saturated', text: 'Your connection to the wider Internet is full at the busy hour. Everyone\'s data slows down.', terms: ['Meet-Me Room', 'Backhaul'], focus: { x: hub.x, y: hub.y }, fix: 'Buy more transit' }, 'upgradeNode', args);
+    }
+  }
+  // ---- long loops & unserved areas ----
+  if (y >= 1984.2) {
+    let noisy = [], unserved = [];
+    for (const b of G.buildings) {
+      if (b.constructing) continue;
+      if (!b.node) unserved.push(b); else if (b.voiceQ < 1 && !b.fiber) noisy.push(b);
+    }
+    if (noisy.length >= 4) {
+      const c = clusters(noisy, 12)[0];
+      const kind = y >= 2006 && R.longLoops === 'auto-cabinet' ? 'fttn' : 'dlc';
+      if (R.longLoops === 'auto-cabinet' && y >= 1995) {
+        const site = nearFree(S, c.x, c.y);
+        if (site && cooldown(G, 'autocab', 0.1)) { const r = S.act('buildCabinet', { kind, x: site[0], y: site[1] }); if (r.ok) S.news(`Engineering placed ${S.nodeById.get(r.id).name} for ${noisy.length} noisy long loops.`, 'auto', site[0], site[1]); }
+      } else if (R.longLoops !== 'off' && cooldown(G, 'noisy', 1.5)) {
+        S.alert({ kind: 'auto', title: 'Long, Noisy Loops', text: `${noisy.length} buildings are on loops longer than your switch can push a clear signal. Modems hate noisy lines. Options: a Digital Loop Carrier cabinet near them, a cross-connect cabinet, boosting CO loop power, or (if your rules allow) load coils.`, terms: ['Digital Loop Carrier', 'Cross-Connect Cabinet', 'Load Coils'], focus: c, choices: [{ key: 'ok', label: 'Show me' }] });
+      }
+    }
+    if (unserved.length >= 6) {
+      const c = clusters(unserved, 16)[0];
+      const coNear = G.nodes.find(n => n.type === 'co' && isLive(n) && Math.abs(n.x - c.x) + Math.abs(n.y - c.y) < 34);
+      if (R.newCO === 'auto-co' && y >= 1995 && coNear && c.units > 10 && cooldown(G, 'autorect', 0.2)) {
+        // stretch the nearby CO's serving area to take them in
+        const r = coNear.rect, nr = { x0: Math.min(r.x0, c.x - 3), y0: Math.min(r.y0, c.y - 3), x1: Math.max(r.x1, c.x + 3), y1: Math.max(r.y1, c.y + 3) };
+        const res = S.act('setRect', { id: coNear.id, rect: nr });
+        if (res.ok) S.news(`Engineering stretched ${coNear.name}'s serving area to take in ${c.units} waiting units.`, 'auto', c.x, c.y);
+      } else if (R.newCO === 'auto-co' && y >= 1995 && !coNear && c.units > 30) {
+        const site = nearFree(S, c.x, c.y, 2);
+        if (site && cooldown(G, 'autoco', 1)) { const r = S.act('buildCO', { x: site[0], y: site[1] }); if (r.ok) S.news(`Engineering broke ground on ${S.nodeById.get(r.id).name}.`, 'auto', site[0], site[1]); }
+      } else if (R.newCO !== 'off' && cooldown(G, 'unserved', 1.2)) {
+        const units = unserved.reduce((a, b) => a + b.units, 0);
+        S.alert({ kind: 'auto', title: 'Homes Outside Your Serving Areas', text: `${units} units have no serving area at all. Everyone who wants a line must get one. Stretch a CO's serving area (Serving Area tool), drop a cabinet nearby, or build a new Central Office.`, terms: ['Universal Service', 'Central Office'], focus: c, choices: [{ key: 'ok', label: 'Show me' }] });
+      }
+    }
+  }
+  // ---- batteries ----
+  if (R.autoBatteries === 'auto' && cooldown(G, 'batt', 0.5)) {
+    const r = S.act('brush', { rect: { x0: 0, y0: 0, x1: 159, y1: 159 }, order: 'batteries' });
+    if (r.ok) S.news(`Engineering topped up cabinet batteries (${fmtMoney(r.cost)}).`, 'auto');
+  }
+  // ---- auto FTTN → FTTP ----
+  if (R.autoFttp && R.autoFttp !== 'off' && y >= 2008) {
+    const thr = { '$2k/mo': 2000, '$5k/mo': 5000, '$10k/mo': 10000 }[R.autoFttp];
+    for (const c of G.nodes) {
+      if (c.type !== 'cab' || c.kind !== 'fttn' || c.constructing) continue;
+      if (G.nodes.some(f => f.type === 'cab' && f.kind === 'fdh' && inRect(f.rect, c.x, c.y))) continue;
+      const bs = G.buildings.filter(b => b.cnode === c.id && !b.fiber);
+      const units = bs.reduce((a, b) => a + b.units, 0);
+      const cond = c.plantCond ?? 1;
+      const maint = units * 1.15 * (1 + 2.2 * Math.pow(1 - cond, 2)) + CABINETS.fttn.maint;
+      if (maint > thr && cooldown(G, 'fttp' + c.id, 2)) {
+        const r = S.act('brush', { rect: c.rect, order: 'fttp' });
+        if (r.ok) S.news(`Copper upkeep at ${c.name} hit ${fmtMoney(maint)}/mo. Engineering ordered a fiber overbuild.`, 'auto', c.x, c.y);
+      }
+    }
+  }
+}
+
+// Group buildings into grid cells and return clusters sorted by units (largest first).
+export function clusters(bs, cell = 16) {
+  const m = new Map();
+  for (const b of bs) {
+    const k = Math.floor(b.x / cell) + ',' + Math.floor(b.y / cell);
+    let c = m.get(k);
+    if (!c) { c = { units: 0, n: 0, sx: 0, sy: 0, bs: [] }; m.set(k, c); }
+    c.units += Math.max(1, b.waiting || b.units); c.n++; c.sx += b.x; c.sy += b.y; c.bs.push(b);
+  }
+  return [...m.values()].map(c => ({ ...c, x: Math.round(c.sx / c.n), y: Math.round(c.sy / c.n) })).sort((a, b) => b.units - a.units);
+}
+
+function centroid(bs) {
+  let x = 0, y = 0;
+  for (const b of bs) { x += b.x; y += b.y; }
+  return { x: Math.round(x / bs.length), y: Math.round(y / bs.length) };
+}
+function nearFree(S, cx, cy, foot = 1) {
+  const M = S.map, G = S.state;
+  for (let r = 0; r < 14; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+    const x = cx + dx, y = cy + dy;
+    let ok = true;
+    for (let fy = 0; fy < foot && ok; fy++) for (let fx = 0; fx < foot; fx++) {
+      const tx = x + fx, ty = y + fy;
+      if (!M.inb(tx, ty) || !inRect(G.unlocked, tx, ty)) { ok = false; break; }
+      const i = M.idx(tx, ty);
+      if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] === 3 || M.terrain[i] === 2 || (foot > 1 && M.road[i])) { ok = false; break; }
+    }
+    if (ok) return [x, y];
+  }
+  return null;
+}
