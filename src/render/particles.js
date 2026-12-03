@@ -121,11 +121,11 @@ export function createParticles(sim, terrain, group, maxCap = 3200) {
       const k = kind[i];
       let col, size, shape;
       if (k === 0) { col = colors.call; size = 0.3; shape = 0; }
-      else if (k === 1) { col = colors.dial; size = 0.4; shape = 1; }
+      else if (k === 1) { col = colors.dial; size = 0.5; shape = 1; }
       else {
         const t = inten[i], lo = colors.lo, hi = colors.hi;
         tmpCol[0] = lo[0] + (hi[0] - lo[0]) * t; tmpCol[1] = lo[1] + (hi[1] - lo[1]) * t; tmpCol[2] = lo[2] + (hi[2] - lo[2]) * t;
-        col = tmpCol; size = 0.3 + t * 0.16; shape = 2;
+        col = tmpCol; size = 0.36 + t * 0.14; shape = 2;
       }
       // fade in/out at ends
       const fa = Math.min(1, d * 2.5, (total[i] - d) * 2.5 + (blocked[i] ? 1 : 0));
