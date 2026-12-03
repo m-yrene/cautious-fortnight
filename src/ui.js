@@ -44,6 +44,7 @@ export class UI {
     for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => this.setTab(b.dataset.tab);
     for (const b of document.querySelectorAll('#speed button')) b.onclick = () => this.game.setSpeed(Number(b.dataset.speed));
     $('#menu-btn').onclick = () => this.showMenu();
+    $('#panel-btn').onclick = () => this.togglePanel();
   }
   get s() { return this.game.s; }
 
@@ -113,6 +114,11 @@ export class UI {
   }
   refreshOverlays() {
     for (const b of document.querySelectorAll('#overlays button')) b.classList.toggle('on', b.dataset.ov === this.view.overlay);
+  }
+  togglePanel(open = !$('#side').classList.contains('open')) {
+    $('#side').style.top = $('#hud').offsetHeight + 'px';
+    $('#side').classList.toggle('open', open);
+    $('#panel-btn').classList.toggle('on', open);
   }
   setTab(t) {
     this.tab = t;
@@ -678,7 +684,7 @@ export class UI {
       else if (k === 'h') this.r.manual = false;
       else if (k === 'o') { const i = OVERLAYS.findIndex((o) => o[0] === this.view.overlay); this.view.overlay = OVERLAYS[(i + 1) % OVERLAYS.length][0]; this.refreshOverlays(); }
     });
-    window.addEventListener('resize', () => this.r.resize());
+    window.addEventListener('resize', () => { this.r.resize(); $('#side').style.top = window.innerWidth <= 900 ? $('#hud').offsetHeight + 'px' : ''; });
   }
   cancel() {
     if (this.view.runFrom) { this.view.runFrom = null; this.view.preview = null; return; }
@@ -765,6 +771,7 @@ export class UI {
       else if (l) v.sel = { kind: 'link', id: l.id };
       else v.sel = null;
       this.setTab('inspect');
+      if (v.sel && window.innerWidth <= 900) this.togglePanel(true);
       return;
     }
     if (['co', 'cab', 'ext'].includes(v.tool)) {

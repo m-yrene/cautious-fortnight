@@ -34,6 +34,8 @@ body { display: grid; grid-template-rows: auto 1fr auto; }
 .speed { margin-left: auto; display: flex; gap: 2px; }
 .speed button, .menu-btn { background: rgba(255, 255, 255, 0.1); border: 0; color: #fff; padding: 4px 9px; border-radius: 5px; font-size: 12px; }
 .speed button.on { background: var(--good); }
+.panel-btn { display: none; }
+.panel-btn.on { background: var(--good); }
 .heatbar { display: inline-block; width: 60px; height: 7px; background: rgba(255, 255, 255, 0.2); border-radius: 4px; vertical-align: middle; margin-left: 6px; overflow: hidden; }
 .heatbar i { display: block; height: 100%; background: var(--warn); }
 
@@ -144,4 +146,16 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   #side { position: fixed; right: 0; top: 44px; bottom: 28px; width: 300px; transform: translateX(100%); transition: transform 0.2s; z-index: 10; }
   #side.open { transform: none; }
   .brand small, #h-score, #h-debt { display: none; }
+  .panel-btn { display: inline-block; }
+  #side { box-shadow: -8px 0 24px rgba(0, 0, 0, 0.15); }
+  #overlays { bottom: 6px; left: 6px; right: 6px; }
+}
+@media (max-width: 600px) {
+  .brand { display: none; }
+  #hud { gap: 4px; padding: 5px 6px; font-size: 12px; }
+  #h-reg .heatbar { width: 36px; }
+  #h-avail .sub { display: none; }
+  main { grid-template-columns: 56px 1fr; }
+  .tool { font-size: 9.5px; }
+  .tool .price { display: none; }
 }
