@@ -7,6 +7,9 @@ const S = createSim();
 S.newGame({ seed });
 const G = S.state;
 const log = [];
+const alertCount = {}, pauseCount = {};
+S.on('alert', a => { const k = a.kind + ': ' + a.title.replace(/[0-9.]+/g, '#').replace(/^(.*?)(CO|DLC|FTTN|SAI|FDH|Cell Site).*?:/, '$2:'); alertCount[k] = (alertCount[k] || 0) + 1; });
+S.on('autopause', r => { const k = String(r).slice(0, 30); pauseCount[k] = (pauseCount[k] || 0) + 1; });
 S.on('news', n => { if (process.env.NEWS) console.log('  news', n.y.toFixed(2), n.text); });
 let fails = {};
 const spendBy = {};
@@ -138,6 +141,7 @@ const fsc = S.finalScore(); console.log('final', fsc.availText, fsc.grade, fsc.s
 console.log('worst years'); for (const y of fsc.years.filter(y => y.avail < 0.9995)) console.log('  ', y.y, (y.avail * 100).toFixed(2), JSON.stringify(Object.fromEntries(Object.entries(y.causes || {}).map(([k, v]) => [k, (v * 100).toFixed(2)]))));
 console.log('time', Date.now() - t0, 'ms');
 console.log('fails', fails);
+if (process.env.ALERTSUM) { console.log('alerts', Object.entries(alertCount).sort((a, b) => b[1] - a[1]).map(([k, v]) => v + '× ' + k).join('\n  ')); console.log('autopauses', pauseCount); }
 if (process.env.SPEND) for (const y in spendBy) console.log(y, JSON.stringify(spendBy[y]));
 console.log('save KB', (S.save().length / 1024).toFixed(0));
 if (process.env.CABLE) {

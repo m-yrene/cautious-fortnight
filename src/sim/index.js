@@ -50,8 +50,11 @@ export function createSim() {
   };
   S.disaster = (d) => {
     S.news(d.title + ': ' + d.text, 'disaster', d.x, d.y);
-    S.alert({ kind: 'disaster', title: d.title, text: d.text, terms: d.kind === 'psps' ? ['PSPS'] : [], choices: [{ key: 'ok', label: 'Send the crews' }], focus: { x: d.x, y: d.y } });
-    if (!d.minor) S.autopause('disaster');
+    // minor events go to the news ticker only; real damage gets a card and a pause
+    if (!d.minor) {
+      S.alert({ kind: 'disaster', title: d.title, text: d.text, terms: d.kind === 'psps' ? ['PSPS'] : [], choices: [{ key: 'ok', label: 'Send the crews' }], focus: { x: d.x, y: d.y } });
+      S.autopause('disaster');
+    }
     S.emit('disaster', d);
   };
   function worstNodePos() {

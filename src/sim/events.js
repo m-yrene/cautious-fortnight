@@ -273,7 +273,7 @@ export function quake(S, mag, text) {
   const shakeAlert = G.nodes.some(n => n.type === 'co' && n.shake);
   const extra = shakeAlert ? ' ShakeAlert sensors gave seconds of warning: crews were clear and switches rode it out better.' : '';
   if (shakeAlert) for (const n of G.nodes) if (n.type === 'co' && n.dmg) n.dmg *= 0.5;
-  S.disaster({ kind: 'quake', title: `M${mag.toFixed(1)} Earthquake`, text: `${text} ${nl} cable runs and ${nn} sites damaged, ${nd} drop wires down.${extra} Repair crews are rolling.`, x: ex, y: ey, r, mag });
+  S.disaster({ kind: 'quake', title: `M${mag.toFixed(1)} Earthquake`, text: `${text} ${nl} cable runs and ${nn} sites damaged, ${nd} drop wires down.${extra} Repair crews are rolling.`, x: ex, y: ey, r, mag, minor: nl + nn === 0 && nd < 15 && mag < 6 });
   refreshOutages(S);
   G._rev.network++; G._rev.layer++;
 }
@@ -290,7 +290,7 @@ function fire(S, w) {
   const rect = { x0: Math.floor(f.x - r * 1.6), y0: Math.floor(f.y - r * 1.6), x1: Math.ceil(f.x + r * 1.6), y1: Math.ceil(f.y + r * 1.6) };
   powerCut(S, rect, 24 + rng() * 72, 'fire');
   G.disasters.push({ kind: 'fire', x: f.x, y: f.y, r, until: G.time.year + 0.025, start: G.time.year });
-  S.disaster({ kind: 'fire', title: 'Wildfire', text: `${w.text.split('.')[0]}. Fire burned through ${nl} aerial cable runs and ${nn} sites; ${nd} homes lost their drop wire. Underground plant came through.`, x: f.x, y: f.y, r });
+  S.disaster({ kind: 'fire', title: 'Wildfire', text: `${w.text.split('.')[0]}. Fire burned through ${nl} aerial cable runs and ${nn} sites; ${nd} homes lost their drop wire. Underground plant came through.`, x: f.x, y: f.y, r, minor: nl + nn === 0 && nd < 10 });
   if (G.time.year > 2003) G._ugHint = true;
 }
 
@@ -320,7 +320,7 @@ function flood(S, w) {
   for (const [x, y] of M.wash) { if (inRect(G.unlocked, x, y)) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); } }
   if (maxX > 0) powerCut(S, { x0: Math.floor(minX - 5), y0: Math.floor(minY - 5), x1: Math.ceil(maxX + 5), y1: Math.ceil(maxY + 5) }, 12 + rng() * 24, 'flood');
   G.disasters.push({ kind: 'flood', x: (minX + maxX) / 2, y: (minY + maxY) / 2, r: 6, until: G.time.year + 0.02, start: G.time.year });
-  S.disaster({ kind: 'flood', title: 'Flooding', text: `${w.text.split('.')[0]}. Water found ${nl} underground cable runs and ${nn} cabinets in the flood zone.`, x: (minX + maxX) / 2, y: (minY + maxY) / 2, r: 8 });
+  S.disaster({ kind: 'flood', title: 'Flooding', text: `${w.text.split('.')[0]}. Water found ${nl} underground cable runs and ${nn} cabinets in the flood zone.`, x: (minX + maxX) / 2, y: (minY + maxY) / 2, r: 8, minor: nl + nn === 0 });
 }
 
 function wind(S, w) {
@@ -332,7 +332,7 @@ function wind(S, w) {
   const nd = dropsDown(S, test, 0.05, 0.005);
   powerCut(S, { x0: Math.floor(cx - r), y0: Math.floor(cy - r), x1: Math.ceil(cx + r), y1: Math.ceil(cy + r) }, 6 + rng() * 18, 'wind');
   G.disasters.push({ kind: 'wind', x: cx, y: cy, r, until: G.time.year + 0.015, start: G.time.year });
-  S.disaster({ kind: 'wind', title: 'Windstorm', text: `Gusts took down ${nl} aerial cable spans and ${nd} drop wires.`, x: cx, y: cy, r });
+  S.disaster({ kind: 'wind', title: 'Windstorm', text: `Gusts took down ${nl} aerial cable spans and ${nd} drop wires.`, x: cx, y: cy, r, minor: nl === 0 && nd < 15 });
 }
 
 function heat(S, text) {
@@ -344,7 +344,7 @@ function heat(S, text) {
     total += powerCut(S, { x0: Math.floor(x0), y0: Math.floor(y0), x1: Math.ceil(x0 + w), y1: Math.ceil(y0 + h) }, 2 + rng() * 5, 'heat');
   }
   G.disasters.push({ kind: 'heat', x: 80, y: 80, r: 60, until: G.time.year + 0.02, start: G.time.year });
-  S.disaster({ kind: 'heat', title: 'Rolling Blackouts', text: `${text} ${total ? total + ' powered sites ran out of battery.' : 'Your batteries held.'}`, x: 80, y: 80, r: 40 });
+  S.disaster({ kind: 'heat', title: 'Rolling Blackouts', text: `${text} ${total ? total + ' powered sites ran out of battery.' : 'Your batteries held.'}`, x: 80, y: 80, r: 40, minor: !total });
 }
 
 function psps(S) {
