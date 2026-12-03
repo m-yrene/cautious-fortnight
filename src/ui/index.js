@@ -63,12 +63,10 @@ export function createUI(root, sim, renderer) {
 
   // ---------- speed ----------
   ui.setSpeed = (sp) => {
-    const T = sim.state.time;
     ui.autoPaused = false;
-    if (sp === 0) { sim.togglePause(); }
+    if (sp === 0) sim.togglePause(); // pause button / Space toggle, keeping the chosen speed
     else sim.setSpeed(sp);
     hud.update();
-    void T;
   };
   ui.afterAlert = () => {
     const G = sim.state;
@@ -288,7 +286,7 @@ export function createUI(root, sim, renderer) {
       return;
     }
     if (modal || alerts.open) return;
-    if (k === ' ') { e.preventDefault(); ui.setSpeed(0); return; }
+    if (k === ' ') { e.preventDefault(); if (document.activeElement && document.activeElement.tagName === 'BUTTON') document.activeElement.blur(); ui.setSpeed(0); return; }
     const lk = k.toLowerCase();
     if (lk === 'z') ui.setSpeed(1);
     else if (lk === 'x') ui.setSpeed(3);

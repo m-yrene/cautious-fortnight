@@ -231,7 +231,10 @@ function scaffold(foot) {
     b.box(x0 - t, y - t, x0 - t, x0 + t, y + t, x1 + t, K.wood, 0);
     b.box(x1 - t, y - t, x0 - t, x1 + t, y + t, x1 + t, K.wood, 0);
   }
-  b.gable(x0, x0, x1, x1, h, h * 0.25, K.woodDark, 0, 'x', 0, K.woodDark, 0);
+  // partial plywood decks + a stack of lumber
+  const ply = lin(0xc9a774);
+  for (let l = 1; l < levels; l++) { const y = h * l / levels; b.box(x0, y + t, x0, x0 + (x1 - x0) * 0.6, y + t * 2.2, x1, ply, 0); }
+  b.box(x1 - 0.1 * foot, 0.035, x1 + 0.02, x1 + 0.04, 0.08, x1 + 0.08 * foot, K.wood, 0);
   return { body: b, win: null };
 }
 

@@ -28,7 +28,7 @@ export function createRenderer(canvas, sim) {
   let quality = null;
   let time = 0;
   let interior = null;
-  const stats = { calls: 0, triangles: 0, frameMs: 0, particles: 0 };
+  const stats = { calls: 0, triangles: 0, frameMs: 0, jsMs: 0, particles: 0 };
   const last = { b: -1, n: -1, l: -1, unlocked: '', outKey: '', layerT: 0, litT: 0, constructT: 0, constructSig: '' };
 
   camCtl = createCameraController(canvas, sim, (x, z) => (world ? world.terrain.groundH(x, z) : 0));
@@ -39,7 +39,7 @@ export function createRenderer(canvas, sim) {
     group.matrixAutoUpdate = false;
     scene.add(group);
     const terrain = createTerrain(sim, U);
-    group.add(terrain.skirt, terrain.mesh, terrain.markMesh, terrain.hazardMesh);
+    group.add(terrain.skirt, terrain.mesh, terrain.channel, terrain.markMesh, terrain.hazardMesh);
     const buildings = createBuildings(sim, U, terrain, group);
     const trees = createTrees(sim, U, terrain, group);
     const network = createNetwork(sim, U, terrain, group);
@@ -131,9 +131,9 @@ export function createRenderer(canvas, sim) {
         if (sig !== last.constructSig) { last.constructSig = sig; W.network.rebuild(layer); nChanged = true; }
       }
     }
-    const uk = G.unlocked.x0 + ',' + G.unlocked.y0 + ',' + G.unlocked.x1 + ',' + G.unlocked.y1;
-    if (uk !== last.unlocked) { last.unlocked = uk; U.uUnlock.value.set(G.unlocked.x0, G.unlocked.y0, G.unlocked.x1 + 1, G.unlocked.y1 + 1); }
-    const ok = powerOutKey(G);
+    const ul = G.unlocked, uv = U.uUnlock.value;
+    if (uv.x !== ul.x0 || uv.y !== ul.y0 || uv.z !== ul.x1 + 1 || uv.w !== ul.y1 + 1) uv.set(ul.x0, ul.y0, ul.x1 + 1, ul.y1 + 1);
+    const ok = G.powerOut.length ? powerOutKey(G) : '';
     const outChanged = ok !== last.outKey;
     if (outChanged) {
       last.outKey = ok;
@@ -184,13 +184,15 @@ export function createRenderer(canvas, sim) {
     const pm = world.particles.cloud.mat;
     pm.uniforms.uScale.value = pxu;
     pm.uniforms.uGlow.value = env.night;
-    pm.uniforms.uMinPx.value = (2.5 + env.night * 1.5) * renderer.getPixelRatio();
-    pm.uniforms.uMaxPx.value = 22 * renderer.getPixelRatio();
+    pm.uniforms.uMinPx.value = (3.5 + env.night * 1.5) * renderer.getPixelRatio();
+    pm.uniforms.uMaxPx.value = 17 * renderer.getPixelRatio();
     world.particles.update(dt, simDt, { budget: low ? 1000 : 3000, rate: low ? 30 : 70, sizeMul: 1 + env.night * 0.25 });
     world.fx.update(dt, time, layer, env.night);
     setPointScale(pxu);
     world.overlays.update(time);
+    const t1 = performance.now();
     renderer.render(scene, camCtl.camera);
+    stats.jsMs = stats.jsMs * 0.9 + (t1 - t0) * 0.1;
     stats.calls = renderer.info.render.calls;
     stats.triangles = renderer.info.render.triangles;
     stats.particles = world.particles.live;
@@ -269,10 +271,12 @@ export function createRenderer(canvas, sim) {
     closeInterior() { if (interior) { try { interior.close(); } catch (e) { console.error(e); } interior = null; } },
     shake(v) { camCtl.shake(v); },
     getView() { return camCtl.getView(); },
+    setView(v) { camCtl.setView(v); },
     onKey(e) { return camCtl.onKey(e); },
     resetCamera() { camCtl.reset(); },
     get layer() { return layer; },
     stats,
+    get _world() { return world; },
     three: { renderer, scene, get camera() { return camCtl.camera; } },
   };
   sim.on('loaded', () => { if (world && world.map !== sim.map) buildWorld(); });

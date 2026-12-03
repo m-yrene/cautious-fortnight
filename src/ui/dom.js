@@ -174,7 +174,11 @@ export function createTooltip(root) {
     else if (!el && cur) hide();
   });
   root.addEventListener('pointerout', e => { if (cur && !(e.relatedTarget && cur.contains(e.relatedTarget))) hide(); });
-  root.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('[data-tip],[data-term]'); if (el) showFor(el); });
+  // focus tooltips only for keyboard users (not for programmatic focus or clicks)
+  let kbd = false;
+  addEventListener('keydown', e => { if (e.key === 'Tab') kbd = true; }, true);
+  addEventListener('pointerdown', () => { kbd = false; }, true);
+  root.addEventListener('focusin', e => { if (!kbd) return; const el = e.target.closest && e.target.closest('[data-tip],[data-term]'); if (el) showFor(el); });
   root.addEventListener('focusout', hide);
   root.addEventListener('pointerdown', () => { if (cur && !cur.isConnected) hide(); });
   return { hide, refresh() { if (cur) { if (!cur.isConnected) hide(); else showFor(cur); } } };

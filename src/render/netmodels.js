@@ -7,26 +7,26 @@ export function coModel() {
   const H = 1.05;
   b.flat(-0.98, -0.98, 0.98, 0.98, 0.012, K.concrete);
   // main exchange block (brick), darker plinth
-  b.box(-0.84, -0.3, -0.84, 0.84, H, 0.5, K.brick, 0, lin(0x8e8c86), 0);
-  b.box(-0.86, -0.3, -0.86, 0.86, 0.14, 0.52, K.brickDark, 0);
-  b.box(-0.87, H, -0.87, 0.87, H + 0.06, 0.53, K.concreteCO, 0); // coping
+  b.box(-0.84, -0.3, -0.84, 0.58, H, 0.5, K.brick, 0, lin(0x8e8c86), 0);
+  b.box(-0.86, -0.3, -0.86, 0.6, 0.14, 0.52, K.brickDark, 0);
+  b.parapet(-0.87, -0.87, 0.61, 0.53, H, 0.06, 0.04, K.concreteCO, 0); // coping
   // entrance canopy + door
-  b.box(-0.2, 0.22, 0.5, 0.2, 0.26, 0.66, K.concreteCO, 0);
-  b.quad([-0.1, 0, 0.502], [0.1, 0, 0.502], [0.1, 0.2, 0.502], [-0.1, 0.2, 0.502], K.dark, 0, [0, 0, 1]);
+  b.box(-0.33, 0.22, 0.5, 0.07, 0.26, 0.66, K.concreteCO, 0);
+  b.quad([-0.23, 0, 0.502], [-0.03, 0, 0.502], [-0.03, 0.2, 0.502], [-0.23, 0.2, 0.502], K.dark, 0, [0, 0, 1]);
   // loading dock door on east
-  b.quad([0.842, 0, -0.5], [0.842, 0, -0.2], [0.842, 0.3, -0.2], [0.842, 0.3, -0.5], lin(0x9a9a94), 0, [1, 0, 0]);
+  b.quad([0.582, 0, -0.5], [0.582, 0, -0.2], [0.582, 0.3, -0.2], [0.582, 0.3, -0.5], lin(0x9a9a94), 0, [1, 0, 0]);
   // rooftop HVAC + cable vault hatch + whip antenna
   b.box(-0.6, H + 0.06, -0.6, -0.25, H + 0.22, -0.3, K.hvac, 0);
   b.box(-0.1, H + 0.06, -0.6, 0.25, H + 0.22, -0.3, K.hvac, 0);
   b.cyl(-0.42, -0.45, 0.07, 0.07, H + 0.22, H + 0.26, 6, K.metalDark, 0);
   b.cyl(0.08, -0.45, 0.07, 0.07, H + 0.22, H + 0.26, 6, K.metalDark, 0);
-  b.box(0.45, H + 0.06, 0.0, 0.7, H + 0.14, 0.3, K.metal, 0);
-  b.cyl(0.6, -0.6, 0.015, 0.01, H + 0.06, H + 0.7, 4, K.metal, 0);
+  b.box(0.25, H + 0.06, 0.0, 0.5, H + 0.14, 0.3, K.metal, 0);
+  b.cyl(0.45, -0.6, 0.015, 0.01, H + 0.06, H + 0.7, 4, K.metal, 0);
   // signature narrow vertical windows (exchange buildings have few windows)
-  w.windows(-0.84, 0.3, -0.84, 0.84, H - 0.1, 0.5, 's', 2, 7, K.glass, 0.35, 0.7, r);
-  w.windows(-0.84, 0.3, -0.84, 0.84, H - 0.1, 0.5, 'w', 2, 6, K.glass, 0.35, 0.7, r);
-  w.windows(-0.84, 0.3, -0.84, 0.84, H - 0.1, 0.5, 'n', 2, 7, K.glass, 0.35, 0.7, r);
-  w.windows(-0.84, 0.55, -0.84, 0.84, H - 0.1, 0.5, 'e', 1, 6, K.glass, 0.35, 0.7, r);
+  w.windows(-0.84, 0.3, -0.84, 0.58, H - 0.1, 0.5, 's', 2, 6, K.glass, 0.35, 0.7, r);
+  w.windows(-0.84, 0.3, -0.84, 0.58, H - 0.1, 0.5, 'w', 2, 6, K.glass, 0.35, 0.7, r);
+  w.windows(-0.84, 0.3, -0.84, 0.58, H - 0.1, 0.5, 'n', 2, 6, K.glass, 0.35, 0.7, r);
+  w.windows(-0.84, 0.55, -0.84, 0.58, H - 0.1, 0.5, 'e', 1, 6, K.glass, 0.35, 0.7, r);
   return { body: b, win: w };
 }
 

@@ -39,7 +39,7 @@ export function createTools(ui) {
         }
         buttons.set(it.id, it);
         b.classList.toggle('locked', !it.unlocked);
-        b.disabled = !it.unlocked;
+        b.setAttribute('aria-disabled', it.unlocked ? 'false' : 'true'); // not `disabled`: keep the "why" tooltip hoverable
         b.classList.toggle('on', tool && tool.id === it.id);
         setText(b.children[2], it.cost ? money(it.cost) : '');
         b.dataset.tip = `${it.label}${it.id === 'inspect' ? ' (I)' : ''}\n${it.unlocked ? it.desc : 'Locked: ' + (it.why || 'not yet available') + '. ' + it.desc}`;

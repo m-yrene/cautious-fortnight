@@ -6,7 +6,7 @@ import { PointCloud } from './points.js';
 import { srgb } from './materials.js';
 
 export function createFX(sim, U, terrain, group, getHeight) {
-  const markers = new PointCloud(2400, { minPx: 7, maxPx: 30, renderOrder: 8, depthTest: false });
+  const markers = new PointCloud(2400, { minPx: 10, maxPx: 30, renderOrder: 8, depthTest: false });
   group.add(markers.obj);
   const glow = new PointCloud(700, { minPx: 2, maxPx: 260, additive: true, renderOrder: 7 });
   group.add(glow.obj);
@@ -16,7 +16,7 @@ export function createFX(sim, U, terrain, group, getHeight) {
   group.add(lamps.obj);
   {
     const c = srgb(0xffc56a);
-    terrain.lights.forEach((p, i) => lamps.set(i, p[0], p[1], p[2], c, 0.55, 9, 1));
+    terrain.lights.forEach((p, i) => lamps.set(i, p[0], p[1], p[2], c, 0.9, 9, 1));
     lamps.commit(terrain.lights.length);
   }
 
@@ -57,7 +57,7 @@ export function createFX(sim, U, terrain, group, getHeight) {
 
   // ---- markers ----
   const RED = srgb(0xff4040), BLUE = srgb(0x4fa3ff), ORANGE = srgb(0xff9a3c), REDDOT = srgb(0xd53030);
-  let markerTimer = 0;
+  let markerTimer = 0, lampNight = -1;
   function rebuildMarkers(layer) {
     const G = sim.state;
     let n = 0;
@@ -66,15 +66,15 @@ export function createFX(sim, U, terrain, group, getHeight) {
       if (n >= cap) break;
       const h = getHeight('node', nd);
       const f = nd.type === 'co' || nd.type === 'hub' ? 1 : 0.5;
-      if (nd.out) markers.set(n++, nd.x + f, h + 0.45, nd.y + f, RED, 0.9, 7, 1);
-      else if (nd.onBattery) markers.set(n++, nd.x + f, h + 0.4, nd.y + f, BLUE, 0.55, 5, 1);
+      if (nd.out) markers.set(n++, nd.x + f, h + 0.45, nd.y + f, RED, 1.1, 7, 1);
+      else if (nd.onBattery) markers.set(n++, nd.x + f, h + 0.4, nd.y + f, BLUE, 0.6, 5, 1);
     }
     let outs = 0;
     for (const b of G.buildings) {
       if (n >= cap || outs > 1500) break;
       if (b.out && !b.constructing) {
         const f = (b.foot || 1) / 2;
-        markers.set(n++, b.x + f, getHeight('building', b) + 0.3, b.y + f, RED, 0.32, 4, 1);
+        markers.set(n++, b.x + f, getHeight('building', b) + 0.3, b.y + f, RED, 0.42, 4, 1);
         outs++;
       }
     }
@@ -123,15 +123,19 @@ export function createFX(sim, U, terrain, group, getHeight) {
     markers.mat.uniforms.uTime.value = t;
     // lamps
     lamps.obj.visible = night > 0.05 && terrain.lights.length > 0;
-    lamps.mat.uniforms.uTime.value = t;
-    for (let i = 0; i < lamps.cap; i++) lamps.alpha[i] = night;
-    if (lamps.obj.visible) lamps.commit(terrain.lights.length, false);
+    if (lamps.obj.visible && Math.abs(night - lampNight) > 0.01) {
+      lampNight = night;
+      for (let i = 0; i < lamps.cap; i++) lamps.alpha[i] = night;
+      lamps.commit(terrain.lights.length, false);
+    }
 
     // disasters
     const year = G.time.year;
     let fires = 0, gN = 0, floodK = '', windD = null;
-    const active = G.disasters.filter(d => d.until > year);
-    for (const d of active) {
+    const active = G.disasters;
+    for (let di = 0; di < active.length; di++) {
+      const d = active[di];
+      if (!(d.until > year)) continue;
       const key = d.kind + ':' + d.start;
       if (d.kind === 'quake' && !seen.has(key)) { seen.add(key); quake(d); }
       if (d.kind === 'fire') {
@@ -185,7 +189,7 @@ export function createFX(sim, U, terrain, group, getHeight) {
       floodKey = floodK;
       const M = sim.map, pos = [];
       for (const d of active) {
-        if (d.kind !== 'flood') continue;
+        if (d.kind !== 'flood' || !(d.until > year)) continue;
         const r = (d.r || 6) * 2.2;
         for (let y = Math.floor(d.y - r); y <= d.y + r; y++) for (let x = Math.floor(d.x - r); x <= d.x + r; x++) {
           if (!M.inb(x, y) || Math.hypot(x - d.x, y - d.y) > r) continue;
@@ -209,7 +213,8 @@ export function createFX(sim, U, terrain, group, getHeight) {
         const ph = (windSeed[i * 3 + 2] + t * 0.45) % 1;
         const cx = windD.x + (windSeed[i * 3] - 0.5) * r * 2 - (ph - 0.5) * 12, cz = windD.y + (windSeed[i * 3 + 1] - 0.5) * r * 2 + (ph - 0.5) * 12;
         const y = terrain.groundH(cx, cz) + 0.8 + windSeed[i * 3] * 0.8;
-        windPos.set([cx, y, cz, cx - 0.9, y, cz + 0.9], i * 6);
+        const o = i * 6;
+        windPos[o] = cx; windPos[o + 1] = y; windPos[o + 2] = cz; windPos[o + 3] = cx - 0.9; windPos[o + 4] = y; windPos[o + 5] = cz + 0.9;
       }
       windGeo.attributes.position.needsUpdate = true;
       wind.material.opacity = 0.35 + 0.15 * Math.sin(t * 3);
@@ -218,5 +223,5 @@ export function createFX(sim, U, terrain, group, getHeight) {
 
   function onShake(cb) { shakeCb = cb; }
   function forceMarkers() { markerTimer = 0; }
-  return { update, onShake, forceMarkers, hasHeat: () => sim.state.disasters.some(d => d.kind === 'heat' && d.until > sim.state.time.year) };
+  return { markers, update, onShake, forceMarkers, hasHeat: () => sim.state.disasters.some(d => d.kind === 'heat' && d.until > sim.state.time.year) };
 }

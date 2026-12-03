@@ -194,6 +194,15 @@ export function createCameraController(canvas, sim, groundH) {
 
   return {
     camera: cam, update, setSize, focus, snapTo, reset, onKey, zoomAt,
+    setView(v) {
+      if (!v) return;
+      if (Number.isFinite(v.azimuth)) des.az = v.azimuth;
+      if (Number.isFinite(v.elevation)) des.el = v.elevation;
+      if (Number.isFinite(v.zoom)) des.zoom = v.zoom;
+      if (v.target && Number.isFinite(v.target.x) && Number.isFinite(v.target.y)) { des.x = v.target.x + 0.5; des.z = v.target.y + 0.5; }
+      clampDes();
+      if (v.instant) Object.assign(cur, des);
+    },
     setToolActive(v) { toolActive = !!v; if (toolActive && drag && drag.button === 0) drag = null; },
     shake(v) { shakeAmp = Math.min(3, Math.max(shakeAmp, v || 0.6)); },
     getView() { return { zoom: cur.zoom, target: { x: cur.x - 0.5, y: cur.z - 0.5 }, radius: VIEW_BASE / cur.zoom / 2, azimuth: cur.az, elevation: cur.el }; },

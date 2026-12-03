@@ -17,6 +17,12 @@ function address(b) {
   return `${100 + b.x * 20 + (b.y % 2) * 2} ${s} ${suf}`;
 }
 
+// "Orange Ave & Mesa St"-style landmark for a tile, from the arterial grid around it
+export function nearPlace(x, y) {
+  const ew = STREETS[(Math.round(y / 10) * 7 + 3) % STREETS.length], ns = STREETS[(Math.round(x / 10) * 3 + 11) % STREETS.length];
+  return ns === ew ? `${ns} Ave` : `${ns} Ave & ${ew} Blvd`;
+}
+
 function act(S, label, action, args, tip) {
   const e = S.estimate(action, args);
   return { label, action, args, cost: e.cost || 0, enabled: !!e.ok, why: e.ok ? (e.msg || '') : e.msg, tip: tip || (e.ok ? e.msg : '') };
@@ -400,10 +406,11 @@ export function reportView(S) {
     const g = grid.get(key) || { k, n: 0, x: b.x, y: b.y };
     g.n += b.waiting || b.units; grid.set(key, g);
   }
-  for (const g of grid.values()) if (g.n >= 3) problems.push({ text: `${g.k}: ${g.n} units near here`, x: g.x, y: g.y, severity: g.k === 'Noisy long loops' ? 1 : 2 });
+  for (const g of grid.values()) if (g.n >= 3) problems.push({ text: `${g.k}: ${g.n} units near ${nearPlace(g.x, g.y)}`, x: g.x, y: g.y, severity: g.k === 'Noisy long loops' ? 1 : 2 });
   problems.sort((a, b) => b.severity - a.severity);
   const byCause = Object.entries(G._causes || {}).sort((a, b) => b[1] - a[1]).map(([c, v]) => [c, Math.round(v)]);
-  const failCauses = Object.entries(st.lastCauses || {}).filter(([, v]) => v > 0).map(([c, v]) => [c, v]);
+  const failTot = Object.values(st.lastCauses || {}).reduce((a, v) => a + v, 0) || 1;
+  const failCauses = Object.entries(st.lastCauses || {}).filter(([, v]) => v > 0).map(([c, v]) => [c, Math.round(v / failTot * 100)]);
   return { avail, availText: fmtAvail(avail), monthAvail: st.lastMonthAvail ?? 1, grade: g.label, gradeName: g.name, grades: GRADES, byCause, failCauses, problems: problems.slice(0, 40), years: st.years, complaintIndex: G.reg.complaintIndex || 0 };
 }
 

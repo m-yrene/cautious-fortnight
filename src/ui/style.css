@@ -182,9 +182,10 @@ kbd { font: 600 10px/1 var(--mono); padding: 2px 4px; border-radius: 3px; border
 .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--slate-3); border-radius: 4px; overflow: hidden; }
 .seg-btn { font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px; background: var(--paper-3); color: var(--ink); border: 0; border-right: 1px solid var(--line-2); cursor: pointer; text-transform: capitalize; }
 .seg-btn:last-child { border-right: 0; }
-.seg-btn:hover:not(:disabled) { background: #fff; }
-.seg-btn.on { background: var(--slate); color: var(--amber-2); }
-.seg-btn:disabled { cursor: not-allowed; }
+.seg-btn:hover { background: #fff; }
+.seg-btn.on, .seg-btn.on:hover { background: var(--slate); color: var(--amber-2); }
+.seg-btn[aria-disabled="true"] { cursor: not-allowed; }
+.seg-btn[aria-disabled="true"]:hover { background: var(--paper-3); }
 .set-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; }
 .set-lab { display: flex; flex-direction: column; }
 .set-lab > span:first-child { font-weight: 600; }

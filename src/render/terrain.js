@@ -4,28 +4,51 @@ import * as THREE from 'three';
 import { TERRAIN, ROAD, ZONE, HAZARD } from '../config.js';
 import { litMaterial, lin } from './materials.js';
 import { Ribbon } from './ribbon.js';
+import { GB } from './geo.js';
 
-const WASH_DEPTH = -0.32;
+const WASH_DEPTH = -0.9;
 
 export function createTerrain(sim, U) {
   const M = sim.map, W = M.W, H = M.H;
   // ---- corner heights ----
   const ch = new Float32Array((W + 1) * (H + 1));
-  const tileH = (x, y) => {
-    const i = y * W + x;
-    if (M.terrain[i] === TERRAIN.WASH && !M.road[i]) return WASH_DEPTH;
-    return M.elev[i];
-  };
+  const washPts = (M.wash || []).map(p => [p[0] + 0.5, p[1] + 0.5]);
+  // road tiles that bridge the flood channel get a raised deck
+  const DECK = 0.06;
+  const deck = new Uint8Array(W * H);
+  {
+    const wp = (M.wash || []).filter((_, i) => i % 2 === 0);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (!M.road[y * W + x]) continue;
+      let best = 99;
+      for (const p of wp) { const d = Math.hypot(p[0] - x, p[1] - y); if (d < best) best = d; }
+      if (best < 2.9) deck[y * W + x] = 1;
+    }
+  }
   for (let cy = 0; cy <= H; cy++) for (let cx = 0; cx <= W; cx++) {
-    let s = 0, n = 0, rs = 0, rn = 0;
+    let s = 0, n = 0, rs = 0, rn = 0, ws = 0, wn = 0;
     for (let dy = -1; dy <= 0; dy++) for (let dx = -1; dx <= 0; dx++) {
       const x = cx + dx, y = cy + dy;
       if (x < 0 || y < 0 || x >= W || y >= H) continue;
-      const h = tileH(x, y);
-      s += h; n++;
-      if (M.road[y * W + x]) { rs += h; rn++; }
+      const i = y * W + x;
+      n++;
+      if (M.terrain[i] === TERRAIN.WASH && !M.road[i]) { wn++; continue; }
+      const h = M.elev[i];
+      ws += h; s++;
+      if (M.road[i] && !deck[i]) { rs += h; rn++; }
     }
-    ch[cy * (W + 1) + cx] = rn ? rs / rn : n ? s / n : 0;
+    // the wash only sinks close to its centreline (the channel mesh covers that strip)
+    let h = rn ? rs / rn : s ? ws / s : 0;
+    if (!rn && washPts.length) {
+      let best = 99;
+      for (let k = 0; k < washPts.length; k++) { const p = washPts[k]; const d = (p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy); if (d < best) best = d; }
+      const d = Math.sqrt(best);
+      if (d < 2.3) {
+        const prof = d < 0.95 ? -0.36 : d < 2.0 ? -0.34 + 0.375 * (d - 0.95) / 1.05 : 0.035;
+        h = Math.min(h, d < 1.3 ? WASH_DEPTH : prof - 0.22);
+      }
+    }
+    ch[cy * (W + 1) + cx] = h;
   }
   const corner = (cx, cy) => ch[Math.max(0, Math.min(H, cy)) * (W + 1) + Math.max(0, Math.min(W, cx))];
   // bilinear ground height at world (x, z)
@@ -39,7 +62,8 @@ export function createTerrain(sim, U) {
   function tileBase(x, y, foot = 1) {
     let m = Infinity;
     for (let dy = 0; dy <= foot; dy++) for (let dx = 0; dx <= foot; dx++) m = Math.min(m, corner(x + dx, y + dy));
-    return m === Infinity ? 0 : m;
+    const e = (x >= 0 && y >= 0 && x < W && y < H) ? M.elev[y * W + x] : 0;
+    return m === Infinity ? 0 : Math.max(m, e - 0.12);
   }
 
   // ---- terrain geometry: 4 verts per tile (crisp per-tile colours), per-tile facet normal ----
@@ -89,7 +113,7 @@ export function createTerrain(sim, U) {
     if (r === ROAD.FREEWAY) return mixc(C.fwy, C.fwy, 0);
     if (r === ROAD.ARTERIAL) return mixc(C.art, C.local, n * 0.12);
     if (r === ROAD.LOCAL) return mixc(C.local, C.art, n * 0.15);
-    if (tr === TERRAIN.WASH) return mixc(C.wash, C.washDark, n * 0.35);
+    if (tr === TERRAIN.WASH) return mixc(C.wash, C.wash, 0);
     if (tr === TERRAIN.PARK) return mixc(C.park, C.park2, n * 0.6);
     if (tr === TERRAIN.HILL) {
       const e = Math.min(1, M.elev[i] / 3.5);
@@ -136,29 +160,39 @@ export function createTerrain(sim, U) {
   const roadAt = (x, y) => (x >= 0 && y >= 0 && x < W && y < H) ? M.road[y * W + x] : 0;
   const E = 0.018;
   const side = lin(0xe2ddd2), yellow = lin(0xe8c547), white = lin(0xefefe8), barrier = lin(0xd0cdc4), asph = lin(0x56585d);
+  const deckY = (x, z) => { const tx = Math.min(W - 1, Math.max(0, Math.floor(x))), tz = Math.min(H - 1, Math.max(0, Math.floor(z))); return deck[tz * W + tx] ? M.elev[tz * W + tx] + DECK : null; };
   const gq = (x0, z0, x1, z1, c, lift = E) => {
-    mk.quad([x0, groundH(x0, z0) + lift, z0], [x1, groundH(x1, z0) + lift, z0], [x1, groundH(x1, z1) + lift, z1], [x0, groundH(x0, z1) + lift, z1], c);
+    const dy = deckY((x0 + x1) / 2, (z0 + z1) / 2);
+    const h = dy === null ? groundH : () => dy;
+    mk.quad([x0, h(x0, z0) + lift, z0], [x1, h(x1, z0) + lift, z0], [x1, h(x1, z1) + lift, z1], [x0, h(x0, z1) + lift, z1], c);
   };
   const diagPairs = [];
+  const diagTile = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (roadAt(x, y) !== ROAD.ARTERIAL) continue;
+    for (const [dx, dy] of [[1, 1], [1, -1]]) {
+      if (roadAt(x + dx, y + dy) === ROAD.ARTERIAL && !isRoad(x + dx, y) && !isRoad(x, y + dy)) { diagTile[y * W + x] = 1; diagTile[(y + dy) * W + x + dx] = 1; }
+    }
+  }
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const r = roadAt(x, y);
     if (!r) continue;
-    // sidewalk / curb strips along non-road edges (not for freeway)
-    if (r !== ROAD.FREEWAY) {
+    // sidewalk / curb strips along non-road edges (not for freeway / diagonal boulevard)
+    if (r !== ROAD.FREEWAY && !diagTile[y * W + x]) {
       const sw = 0.07;
-      const wash = M.terrain[y * W + x] === TERRAIN.WASH;
       if (!isRoad(x, y - 1)) gq(x, y, x + 1, y + sw, side);
       if (!isRoad(x, y + 1)) gq(x, y + 1 - sw, x + 1, y + 1, side);
       if (!isRoad(x - 1, y)) gq(x, y, x + sw, y + 1, side);
       if (!isRoad(x + 1, y)) gq(x + 1 - sw, y, x + 1, y + 1, side);
-      if (wash) {
-        // bridge rails
-        const hh = groundH(x + 0.5, y + 0.5);
-        if (!isRoad(x, y - 1)) mk.box(x, hh, y, x + 1, hh + 0.08, y + 0.05, barrier);
-        if (!isRoad(x, y + 1)) mk.box(x, hh, y + 0.95, x + 1, hh + 0.08, y + 1, barrier);
-        if (!isRoad(x - 1, y)) mk.box(x, hh, y, x + 0.05, hh + 0.08, y + 1, barrier);
-        if (!isRoad(x + 1, y)) mk.box(x + 0.95, hh, y, x + 1, hh + 0.08, y + 1, barrier);
-      }
+    }
+    if (deck[y * W + x]) {
+      const hh = M.elev[y * W + x] + DECK;
+      const dc = r === ROAD.FREEWAY ? C.fwy : r === ROAD.ARTERIAL ? C.art : C.local;
+      mk.quad([x, hh - 0.004, y], [x + 1, hh - 0.004, y], [x + 1, hh - 0.004, y + 1], [x, hh - 0.004, y + 1], dc);
+      if (!isRoad(x, y - 1)) mk.box(x, hh - 0.1, y, x + 1, hh + 0.07, y + 0.06, barrier);
+      if (!isRoad(x, y + 1)) mk.box(x, hh - 0.1, y + 0.94, x + 1, hh + 0.07, y + 1, barrier);
+      if (!isRoad(x - 1, y)) mk.box(x, hh - 0.1, y, x + 0.06, hh + 0.07, y + 1, barrier);
+      if (!isRoad(x + 1, y)) mk.box(x + 0.94, hh - 0.1, y, x + 1, hh + 0.07, y + 1, barrier);
     }
     if (r === ROAD.ARTERIAL) {
       const ew = roadAt(x - 1, y) >= 2 && roadAt(x + 1, y) >= 2, ns = roadAt(x, y - 1) >= 2 && roadAt(x, y + 1) >= 2;
@@ -190,13 +224,53 @@ export function createTerrain(sim, U) {
       const others = cs.filter(c => !(c[0] === Px && c[1] === Py) && c !== far);
       void shareA;
       const v = c => [c[0], groundH(c[0], c[1]) + 0.006, c[1]];
-      mk.tri(v([Px, Py]), v(others[0]), v(others[1]), asph);
+      mk.tri(v([Px, Py]), v(others[0]), v(others[1]), C.art);
+      // curb along the hypotenuse
+      const o0 = others[0], o1 = others[1], ix = (Px - (o0[0] + o1[0]) / 2) * 0.1, iz = (Py - (o0[1] + o1[1]) / 2) * 0.1;
+      mk.strip([[o0[0] + ix, groundH(o0[0], o0[1]) + E, o0[1] + iz], [o1[0] + ix, groundH(o1[0], o1[1]) + E, o1[1] + iz]], 0.07, side);
     }
     // diagonal double-yellow
     const ax = x + 0.5, az = y + 0.5, bx = x + dx + 0.5, bz = y + dy + 0.5;
     mk.strip([[ax, groundH(ax, az) + E + 0.004, az], [bx, groundH(bx, bz) + E + 0.004, bz]], 0.05, yellow);
   }
   const markMesh = mk.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), U);
+
+  // ---- concrete flood-control channel following the wash centreline ----
+  const ch3 = new GB();
+  {
+    const src = M.wash || [];
+    const pts = [];
+    for (let i = 0; i < src.length; i += 3) pts.push([src[i][0] + 0.5, src[i][1] + 0.5]);
+    if (src.length) pts.push([src[src.length - 1][0] + 0.5, src[src.length - 1][1] + 0.5]);
+    // cross-section: [offset, height, colour]
+    const bank = lin(0xc9c6bd), wall = lin(0xb4b1a8), floor = lin(0xa9a69e), water = lin(0x6f9fb8), lip = lin(0xd8d5cc);
+    const X = [[-2.25, 0.035, lip], [-2.0, 0.035, bank], [-0.95, -0.34, wall], [-0.3, -0.36, floor], [-0.12, -0.355, water], [0.12, -0.355, water], [0.3, -0.36, floor], [0.95, -0.34, wall], [2.0, 0.035, bank], [2.25, 0.035, lip]];
+    let prev = null;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      let dx = b[0] - a[0], dz = b[1] - a[1];
+      const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+      const px = -dz, pz = dx;
+      const row = X.map(([o, h]) => [pts[i][0] + px * o, h, pts[i][1] + pz * o]);
+      if (prev) for (let k = 0; k < X.length - 1; k++) ch3.quad(prev[k], prev[k + 1], row[k + 1], row[k], X[k][2], 0, [0, 1, 0]);
+      prev = row;
+    }
+  }
+  // diorama side walls along the map edge
+  {
+    const soil = lin(0x9b8160), soilDark = lin(0x7d6648), B = -0.4;
+    for (let k = 0; k < W; k++) {
+      ch3.quad([k, B, 0], [k + 1, B, 0], [k + 1, corner(k + 1, 0), 0], [k, corner(k, 0), 0], soil, 0, [0, 0, -1]);
+      ch3.quad([k, B, H], [k + 1, B, H], [k + 1, corner(k + 1, H), H], [k, corner(k, H), H], soilDark, 0, [0, 0, 1]);
+    }
+    for (let k = 0; k < H; k++) {
+      ch3.quad([0, B, k], [0, B, k + 1], [0, corner(0, k + 1), k + 1], [0, corner(0, k), k], soil, 0, [-1, 0, 0]);
+      ch3.quad([W, B, k], [W, B, k + 1], [W, corner(W, k + 1), k + 1], [W, corner(W, k), k], soilDark, 0, [1, 0, 0]);
+    }
+  }
+  const channel = new THREE.Mesh(ch3.build(), litMaterial(U));
+  channel.receiveShadow = true;
+  channel.matrixAutoUpdate = false;
 
   // ---- hazard overlay (hazard layer) ----
   const hz = new Ribbon();
@@ -209,7 +283,8 @@ export function createTerrain(sim, U) {
     if (h & HAZARD.FIRE) { r += fire[0]; g += fire[1]; b += fire[2]; n++; }
     if (h & HAZARD.FLOOD) { r += flood[0]; g += flood[1]; b += flood[2]; n++; }
     const c = [r / n, g / n, b / n];
-    hz.quad([x, corner(x, y) + 0.04, y], [x + 1, corner(x + 1, y) + 0.04, y], [x + 1, corner(x + 1, y + 1) + 0.04, y + 1], [x, corner(x, y + 1) + 0.04, y + 1], c);
+    const hc = (a, b) => Math.max(corner(a, b), 0.05) + 0.04;
+    hz.quad([x, hc(x, y), y], [x + 1, hc(x + 1, y), y], [x + 1, hc(x + 1, y + 1), y + 1], [x, hc(x, y + 1), y + 1], c);
   }
   const fl = M.faultLine.map(([x, y]) => [x, y]);
   const fpts = [];
@@ -231,5 +306,5 @@ export function createTerrain(sim, U) {
     lights.push([x + ox, groundH(x + ox, y + oz) + 0.5, y + oz]);
   }
 
-  return { mesh, skirt, markMesh, hazardMesh, groundH, tileBase, recolor, lights, corner };
+  return { mesh, skirt, markMesh, hazardMesh, channel, groundH, tileBase, recolor, lights, corner };
 }

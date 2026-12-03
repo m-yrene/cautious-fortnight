@@ -126,9 +126,9 @@ export function createNetwork(sim, U, terrain, group) {
         if (n.type === 'co') {
           coCenters.push(n.x + 0.5, n.y + 0.5);
           if (n.generator && !n.constructing) {
-            const r = ROT[face], lx = 0.72, lz = 0.78;
+            const r = ROT[face], lx = 0.8, lz = -0.25;
             const gx = n.x + 1 + Math.cos(r) * lx + Math.sin(r) * lz, gz = n.y + 1 - Math.sin(r) * lx + Math.cos(r) * lz;
-            const gj = place(genI, gx, gz, base, r, 1, 1, 1);
+            const gj = place(genI, gx, gz, base, r + Math.PI / 2, 1.2, 1.2, 1.2);
             nodeSlots.push([genI, gj, n]);
           }
         }
@@ -142,7 +142,7 @@ export function createNetwork(sim, U, terrain, group) {
           for (const [dx, dy, f] of opts) if (!roadAt(n.x + dx, n.y + dy)) { x += dx * 0.36; z += dy * 0.36; face = f; break; }
         }
         const prog = n.constructing ? 0.25 + 0.75 * (n.progress || 0) : 1;
-        const j = place(inst, x, z, terrain.groundH(x, z), ROT[face], 1.15, 1.15 * prog, 1.15);
+        const j = place(inst, x, z, terrain.groundH(x, z), ROT[face], 1.45, 1.45 * prog, 1.45);
         nodeSlots.push([inst, j, n]);
         nodeHeight.set(n.id, terrain.groundH(x, z) + 0.45);
       } else if (n.type === 'tower') {

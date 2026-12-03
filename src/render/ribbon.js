@@ -5,7 +5,9 @@ import { patchMaterial } from './materials.js';
 export class Ribbon {
   constructor() { this.p = []; this.c = []; this.a = null; }
   tri(a, b, c, col, alpha) {
-    // ensure upward-facing winding for flat things (fine for overlays, materials are double-sided anyway)
+    // ensure upward-facing winding (double-sided materials flip normals on back faces)
+    const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+    if (ny < 0) { const t = b; b = c; c = t; }
     this.p.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     for (let i = 0; i < 3; i++) this.c.push(col[0], col[1], col[2]);
     if (alpha !== undefined) { if (!this.a) this.a = []; this.a.push(alpha, alpha, alpha); }

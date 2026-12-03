@@ -1,5 +1,5 @@
 // Side sheets (one at a time): Company, Rules, Reports, Finance, Glossary, Settings, How to Play.
-import { h, icon, setText, setTone, syncList, money, titleCase, termChip, glossText, fmtNum } from './dom.js';
+import { h, icon, setText, setTone, syncList, money, titleCase, glossText, fmtNum } from './dom.js';
 import { GLOSSARY, GRADES } from '../config.js';
 import { createBlock } from './inspector.js';
 import { drawLineChart, drawSparkBars } from './charts.js';
@@ -7,7 +7,6 @@ import { drawLineChart, drawSparkBars } from './charts.js';
 const TITLES = { company: 'Company', rules: 'VP of Network Architecture', reports: 'Reports', finance: 'Finance', glossary: 'Glossary', settings: 'Settings', help: 'How to Play' };
 
 export function createPanels(ui) {
-  const { sim } = ui;
   const title = h('h2.sheet-title');
   const body = h('div.panel-body.sheet-body');
   const el = h('section.sheet.panel', { role: 'dialog', 'aria-label': 'Panel' },
@@ -41,7 +40,6 @@ export function createPanels(ui) {
 function company(ui) {
   const { sim } = ui;
   const wrap = h('div.company');
-  const blocks = [];
   function update() {
     const v = sim.companyView();
     const secs = v.sections || [];
@@ -57,7 +55,6 @@ function company(ui) {
       s._blk.update(sec);
       if (sec.breakdown) renderBreakdown(s._bd, sec.breakdown); else s._bd.replaceChildren();
     });
-    blocks.length = 0;
   }
   return { el: wrap, update, rate: 1 };
 }
@@ -92,12 +89,12 @@ function rules(ui) {
       const seg = r.querySelector('.seg');
       syncList(seg, rule.options, () => {
         const b = h('button.seg-btn');
-        b.addEventListener('click', () => { if (b.disabled) return; const res = sim.act('rule', { key: b._k, value: b._v }); ui.result(res); update(); });
+        b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') === 'true') return; const res = sim.act('rule', { key: b._k, value: b._v }); ui.result(res); update(); });
         return b;
       }, (b, opt) => {
         b._k = rule.key; b._v = opt;
         setText(b, opt);
-        b.disabled = !rule.unlocked;
+        b.disabled = false; b.setAttribute('aria-disabled', rule.unlocked ? 'false' : 'true');
         b.classList.toggle('on', rule.value === opt);
         b.setAttribute('aria-pressed', rule.value === opt ? 'true' : 'false');
       });
@@ -287,4 +284,3 @@ const BUILD = {
   company, rules, reports, finance, glossary, settings,
   help: () => ({ el: howToPlay() }),
 };
-export { termChip };
