@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Party Line: Traffic Engineer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header id="hud">
+    <div class="brand"><span class="logo">☎</span> Party Line <small>Traffic Engineer</small></div>
+    <div class="stat" id="h-date" title="Date"></div>
+    <div class="stat" id="h-cash" title="Cash on hand (and last month's net)"></div>
+    <div class="stat" id="h-debt" title="Debt"></div>
+    <div class="stat" id="h-avail" title="Lifetime availability. 99.9% wins, 99.99% bonus, 99.999% S+."></div>
+    <div class="stat" id="h-reg" title="Regulator heat vs. the threshold that opens a complaint docket"></div>
+    <div class="stat" id="h-score" title="Score: total data your network has moved"></div>
+    <div class="speed" id="speed">
+      <button data-speed="0" title="Pause (Space)">❚❚</button>
+      <button data-speed="1" title="Normal (1)">▶</button>
+      <button data-speed="2" title="Fast (2)">▶▶</button>
+      <button data-speed="4" title="Faster (3)">▶▶▶</button>
+    </div>
+    <button class="menu-btn" id="menu-btn" title="Menu">☰</button>
+  </header>
+  <main>
+    <nav id="tools"></nav>
+    <div id="stage">
+      <canvas id="map"></canvas>
+      <div id="tip" hidden></div>
+      <div id="toasts"></div>
+      <div id="overlays"></div>
+    </div>
+    <aside id="side">
+      <div class="tabs" id="tabs">
+        <button data-tab="inspect" class="on">Inspect</button>
+        <button data-tab="company">Company</button>
+        <button data-tab="charts">Charts</button>
+        <button data-tab="news">News</button>
+      </div>
+      <div id="panel"></div>
+    </aside>
+  </main>
+  <footer id="ticker"></footer>
+  <div id="modal" hidden></div>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

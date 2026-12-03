@@ -1,0 +1,13 @@
+{
+  "name": "party-line-traffic-engineer",
+  "version": "0.1.0",
+  "description": "Party Line: Traffic Engineer — a Mini Metro-style telecom network builder, 1984 to 2025.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node tools/serve.js",
+    "test": "node --test test/*.test.js",
+    "sim": "node tools/autoplay.js"
+  },
+  "license": "MIT"
+}
