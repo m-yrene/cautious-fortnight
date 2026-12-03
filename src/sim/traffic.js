@@ -5,6 +5,8 @@ import { erlangB } from './util.js';
 import { coOf, routeOf, upPath, nodeCenter, bCenter, coToHub } from './network.js';
 
 const CALLS_PER_ERL_HOUR = 20;
+// busy-hour peaks decay over ~2 representative days so upgrades show up quickly
+export const PEAK_DECAY = 0.985;
 
 function diurnal(arr, hour) {
   const h0 = Math.floor(hour) % 24, h1 = (h0 + 1) % 24, t = hour - Math.floor(hour);
@@ -71,7 +73,14 @@ export function trafficStep(S, dh, dy) {
     if (n.type !== 'cab' || n.constructing) continue;
     const co = coOf(S, n);
     const l = S.linkById.get(n.link);
-    if (n.out || !co || !l) {
+    // short power failures only cover part of this step's era time: prorate them
+    const pf = n.out && !n.dmg && n.powerFailUntil ? Math.max(0, Math.min(1, (n.powerFailUntil - (G.time.year - dy)) / dy)) : 1;
+    if (n.out && pf < 1 && co && l) {
+      const f = pf;
+      n._outE += (n._vE + n._dE) * f; n._outData += n._dataUnits * f;
+      co._outE += (n._vE + n._dE) * f; co._outData += n._dataUnits * f;
+      n._vE *= 1 - f; n._dE *= 1 - f; n._mb *= 1 - f; n._dataUnits *= 1 - f;
+    } else if (n.out || !co || !l) {
       // cabinet down or disconnected: all its demand fails
       n._outE += n._vE + n._dE; n._outData += n._dataUnits; n._vE = n._dE = n._mb = 0; n._dataUnits = 0;
       if (co) { co._outE += n._outE; co._outData += n._outData; }
@@ -85,8 +94,9 @@ export function trafficStep(S, dh, dy) {
       const t = LINK_TIERS[l.tier];
       const ch = t.ch * l.units;
       const E = n._vE + n._dE;
-      block = l.dmg > 0 ? 1 : erlangB(E, ch);
-      const dataCap = Math.max(0.001, t.mbps * l.units - (t.medium === 'copper' ? E * 0.064 : 0));
+      n._capBlock = erlangB(E, ch);
+      block = l.dmg > 0 ? 1 : n._capBlock;
+      const dataCap = Math.max(t.mbps * l.units * 0.05 + 0.001, t.mbps * l.units - (t.medium === 'copper' ? E * 0.064 : 0));
       util = n._mb / dataCap;
       l._E += E; l._mb += n._mb;
     } else if (n.kind === 'fdh') {
@@ -122,7 +132,8 @@ export function trafficStep(S, dh, dy) {
     const direct = co._vE + co._dE; // includes cabinet-passed (set above) — compute switch load:
     const switchE = (direct - (co._vEfiber || 0));
     const paths = Math.max(1, co.ports * sw.conc);
-    const bSw = co.out ? 1 : erlangB(switchE, paths);
+    const coPf = co.out && !co.dmg && co.powerFailUntil ? Math.max(0, Math.min(1, (co.powerFailUntil - (G.time.year - dy)) / dy)) : 1;
+    const bSw = co.out ? coPf : erlangB(switchE, paths);
     // dial-up split
     const ispOn = G.isp.enabled && co.modems > 0;
     const ourShare = ispOn ? (G._dialOurs ?? 0.3) : 0;
@@ -161,11 +172,12 @@ export function trafficStep(S, dh, dy) {
     const a = S.nodeById.get(l.a);
     const isFeeder = a && a.type === 'cab';
     if (isFeeder && (a.kind === 'sai' || a.kind === 'fdh')) { l._load.block = l.dmg > 0 ? 1 : 0; l._load.voiceUtil = a.kind === 'sai' ? (a._lines || 0) / Math.max(1, ch) : 0; l._load.dataUtil = 0; continue; }
-    const b = l.dmg > 0 ? 1 : erlangB(l._E, ch);
-    const dataCap = Math.max(0.001, t.mbps * l.units - (t.medium === 'copper' ? l._E * 0.064 : 0));
+    const capB = erlangB(l._E, ch);
+    const b = l.dmg > 0 ? 1 : capB;
+    const dataCap = Math.max(t.mbps * l.units * 0.05 + 0.001, t.mbps * l.units - (t.medium === 'copper' ? l._E * 0.064 : 0));
     l._load.block = b; l._load.voiceUtil = l._E / Math.max(1, ch); l._load.dataUtil = l._mb / dataCap;
-    l._load.peakBlock = Math.max(l._load.peakBlock * 0.996, b);
-    l._load.peakUtil = Math.max(l._load.peakUtil * 0.996, l._load.dataUtil, l._load.voiceUtil);
+    l._load.peakBlock = Math.max(l._load.peakBlock * PEAK_DECAY, capB);
+    l._load.peakUtil = Math.max(l._load.peakUtil * PEAK_DECAY, l._load.dataUtil, l._load.voiceUtil);
   }
   // cell tower backhaul
   for (const n of G.nodes) if (n.type === 'tower' && n.backhaul) {
@@ -174,7 +186,7 @@ export function trafficStep(S, dh, dy) {
     const need = (n.needMbps || 1.5) * (0.5 + 0.5 * dBB);
     const t = LINK_TIERS[l.tier];
     l._load.dataUtil = need / Math.max(0.001, t.mbps * l.units);
-    l._load.peakUtil = Math.max(l._load.peakUtil * 0.996, l._load.dataUtil);
+    l._load.peakUtil = Math.max(l._load.peakUtil * PEAK_DECAY, l._load.dataUtil);
     transitMb += need * 0.2;
   }
   G._rivalDialPeakNow = Math.max(G._rivalDialPeakNow || 0, k.y >= 1991 ? rivalDialE : 0);
@@ -195,8 +207,10 @@ export function trafficStep(S, dh, dy) {
     hub._load.voiceUtil = (ldE + rivalOnHubE) / Math.max(1, ldCh);
     hub._load.block = bHubLd;
     hub._load.dataUtil = uTransit;
-    hub._load.peakBlock = Math.max(hub._load.peakBlock * 0.996, bHubLd);
-    hub._load.peakUtil = Math.max(hub._load.peakUtil * 0.996, uTransit, hub._load.voiceUtil);
+    hub._load.peakBlock = Math.max(hub._load.peakBlock * PEAK_DECAY, bHubLd);
+    hub._load.peakUtil = Math.max(hub._load.peakUtil * PEAK_DECAY, uTransit, hub._load.voiceUtil);
+    hub._load.peakData = Math.max((hub._load.peakData || 0) * PEAK_DECAY, trCap > 0 ? uTransit : 0);
+    hub._load.peakVoice = Math.max((hub._load.peakVoice || 0) * PEAK_DECAY, hub._load.voiceUtil);
     G._hubLdE = ldE + rivalOnHubE; G._transitMb = transitMb + rivalMb;
   }
   const congestion = u => u > 1 ? (1 - 1 / u) : 0;
@@ -224,21 +238,22 @@ export function trafficStep(S, dh, dy) {
     causes.outage += co._outE + co._outData;
     causes.congestion += co._dataUnits * congestion(uData) * 0.3 + (co._cabCongest || 0) * 0.3;
     bits += (vE * 64e3 + dE * k.modemKbps * 1e3 + co._mb * 1e6 / Math.max(1, uData > 1 ? uData : 1)) * 3600;
-    co._load.peakBlock = Math.max(co._load.peakBlock * 0.996, bLd, co._bModem);
-    co._load.peakUtil = Math.max(co._load.peakUtil * 0.996, co._load.voiceUtil, uPath);
+    co._load.peakBlock = Math.max(co._load.peakBlock * PEAK_DECAY, co.out ? 0 : co._bSw, co._bModem || 0, co.out || !co._path ? 0 : (bLd - bHubLd));
+    co._load.peakUtil = Math.max(co._load.peakUtil * PEAK_DECAY, co._load.voiceUtil, uPath);
     co._bLd = bLd; co._uData = uData;
     co._cabBlockE = 0; co._cabCongest = 0; co._fiberE = 0; co._vEfiber = 0;
   }
   for (const n of G.nodes) if (n.type === 'cab') {
-    n._load.peakBlock = Math.max(n._load.peakBlock * 0.996, n._load.block || 0);
-    n._load.peakUtil = Math.max(n._load.peakUtil * 0.996, n._load.dataUtil || 0);
+    n._load.peakBlock = Math.max(n._load.peakBlock * PEAK_DECAY, n._capBlock || 0);
+    n._capBlock = 0;
+    n._load.peakUtil = Math.max(n._load.peakUtil * PEAK_DECAY, n._load.dataUtil || 0);
   }
   // scale step to era time
   const st = G.stats;
   st.attempts += att * scaleH; st.failures += fail * scaleH; st.dataBits += bits * (scaleH);
   st.yAtt += att * scaleH; st.yFail += fail * scaleH;
   st.mAtt += att * scaleH; st.mFail += fail * scaleH;
-  for (const c in causes) st.mCause[c] = (st.mCause[c] || 0) + causes[c] * scaleH;
+  for (const c in causes) { st.mCause[c] = (st.mCause[c] || 0) + causes[c] * scaleH; st.yCause = st.yCause || {}; st.yCause[c] = (st.yCause[c] || 0) + causes[c] * scaleH; }
   G._live = { ldE, transitMb, bHubLd, uTransit, att, fail };
 
   // saturation auto-pause: any CO switch or hub LD blocking > 5% at this moment

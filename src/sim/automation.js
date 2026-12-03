@@ -3,7 +3,7 @@
 import { CABINETS, LINK_TIERS, PORT_SHELF, SWITCHES, CO_MAX_RECT } from '../config.js';
 import { inRect, fmtMoney, fmtPct } from './util.js';
 import { coOf, isLive } from './network.js';
-import { nextLinkTier } from './views.js';
+import { nextLinkTier, unitsFor } from './views.js';
 
 function cooldown(G, key, years) {
   G.flags.cd = G.flags.cd || {};
@@ -16,6 +16,8 @@ function cooldown(G, key, years) {
 function fixOrAlert(S, mode, key, years, alertDef, action, args) {
   const G = S.state;
   if (mode === 'off') return;
+  // never stack a second fix on something already being worked on
+  if (args && args.id != null && G.projects.some(p => p.apply && p.apply.id === args.id)) return;
   if (mode === 'auto') {
     const r = S.act(action, args);
     if (r.ok) { if (cooldown(G, 'auto:' + key, 0.25)) S.news(`Engineering: ${alertDef.title.toLowerCase()} — ${r.msg} (${fmtMoney(r.cost || 0)}).`, 'auto'); return; }
@@ -61,11 +63,13 @@ export function automation(S) {
     const a = S.nodeById.get(l.a);
     if (a && a.type === 'cab' && (a.kind === 'sai' || a.kind === 'fdh')) continue;
     const ld = l._load || {};
-    if ((ld.peakBlock || 0) > 0.01 || (ld.peakUtil || 0) > 0.92) {
+    if ((ld.peakBlock || 0) > 0.01 || (ld.peakUtil || 0) > 0.8) {
       const T = LINK_TIERS[l.tier];
+      const want = Math.max(1.6, (ld.peakUtil || 0) * 1.6);
       let args;
-      if (l.units < T.maxUnits) args = { id: l.id, tier: l.tier, units: Math.min(T.maxUnits, l.units + Math.max(1, Math.ceil(l.units * 0.4))) };
-      else { const nt = nextLinkTier(S, l); if (!nt) continue; args = { id: l.id, tier: nt, units: 1 }; }
+      const more = Math.min(T.maxUnits, Math.max(l.units + 1, Math.ceil(l.units * want)));
+      if (more > l.units && more * T.mbps >= l.units * T.mbps * 1.3 || (T.mbps === 0 && more > l.units)) args = { id: l.id, tier: l.tier, units: more };
+      else { const nt = nextLinkTier(S, l); if (!nt) continue; args = { id: l.id, tier: nt, units: unitsFor(l.tier, l.units, nt, want) }; }
       const name = a ? a.name : 'cable';
       fixOrAlert(S, R.autoTrunks, 'trunk' + l.id, 0.75, { kind: 'auto', title: `${name}: Uplink Saturated`, text: `The ${T.label} × ${l.units} uplink is ${ld.peakBlock > 0.01 ? `blocking ${fmtPct(ld.peakBlock, 1)} of calls` : `running at ${fmtPct(ld.peakUtil, 0)}`} at the busy hour.`, terms: ['Busy Hour', 'Backhaul'], focus: { x: l.path[0][0], y: l.path[0][1] }, fix: `Upgrade to ${LINK_TIERS[args.tier].label} × ${args.units}` }, 'upgradeLink', args);
     }
@@ -74,13 +78,17 @@ export function automation(S) {
   if (hub && hub._load) {
     if ((hub._load.peakBlock || 0) > 0.01) {
       const T = LINK_TIERS[hub.ldTier];
-      const args = hub.ldUnits < T.maxUnits ? { id: hub.id, what: 'ld', arg: { tier: hub.ldTier, units: Math.min(T.maxUnits, hub.ldUnits + Math.max(1, Math.ceil(hub.ldUnits * 0.5))) } } : { id: hub.id, what: 'ld', arg: { tier: nextLinkTier(S, { tier: hub.ldTier }) || hub.ldTier, units: 1 } };
+      const ntl = nextLinkTier(S, { tier: hub.ldTier });
+      const args = hub.ldUnits < T.maxUnits ? { id: hub.id, what: 'ld', arg: { tier: hub.ldTier, units: Math.min(T.maxUnits, hub.ldUnits + Math.max(1, Math.ceil(hub.ldUnits * 0.5))) } } : { id: hub.id, what: 'ld', arg: { tier: ntl || hub.ldTier, units: ntl ? unitsFor(hub.ldTier, hub.ldUnits, ntl, 1.5) : hub.ldUnits } };
       fixOrAlert(S, R.autoTrunks, 'ld', 0.75, { kind: 'auto', title: 'Long-Distance Trunks Full', text: `Long-distance callers hear "all circuits are busy" ${fmtPct(hub._load.peakBlock, 1)} of the time at the busy hour.${y >= 1991 && !hub.meetMe ? ' Dial-up calls to rival ISPs ride these trunks too — a Meet-Me Room would take them off.' : ''}`, terms: ['T1', 'Busy Hour', 'Meet-Me Room'], focus: { x: hub.x, y: hub.y }, fix: 'Add long-distance trunks' }, 'upgradeNode', args);
     }
-    if (y >= 1991 && (hub._load.peakUtil || 0) > 0.9 && (G._transitMb || 0) > 0.01) {
+    if (y >= 1991 && ((hub._load.peakData || 0) > 0.8 || (!hub.transitTier && (G._transitMb || 0) > 0.05))) {
       const tt = hub.transitTier || 't1';
       const T = LINK_TIERS[tt];
-      const args = !hub.transitTier ? { id: hub.id, what: 'transit', arg: { tier: 't1', units: 1 } } : hub.transitUnits < T.maxUnits ? { id: hub.id, what: 'transit', arg: { tier: tt, units: Math.min(T.maxUnits, hub.transitUnits + Math.max(1, Math.ceil(hub.transitUnits * 0.5))) } } : { id: hub.id, what: 'transit', arg: { tier: nextLinkTier(S, { tier: tt }) || tt, units: 1 } };
+      const want = Math.max(1.6, (hub._load.peakData || 0) * 1.6);
+      const more = Math.min(T.maxUnits, Math.max(hub.transitUnits + 1, Math.ceil(hub.transitUnits * want)));
+      const ntt = nextLinkTier(S, { tier: tt });
+      const args = !hub.transitTier ? { id: hub.id, what: 'transit', arg: { tier: 't1', units: 2 } } : more > hub.transitUnits && more * T.mbps >= hub.transitUnits * T.mbps * 1.3 ? { id: hub.id, what: 'transit', arg: { tier: tt, units: more } } : { id: hub.id, what: 'transit', arg: { tier: ntt || tt, units: ntt ? unitsFor(tt, hub.transitUnits, ntt, want) : hub.transitUnits } };
       fixOrAlert(S, R.autoTrunks, 'transit', 0.75, { kind: 'auto', title: 'Internet Transit Saturated', text: 'Your connection to the wider Internet is full at the busy hour. Everyone\'s data slows down.', terms: ['Meet-Me Room', 'Backhaul'], focus: { x: hub.x, y: hub.y }, fix: 'Buy more transit' }, 'upgradeNode', args);
     }
   }

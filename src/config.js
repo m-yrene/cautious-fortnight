@@ -153,7 +153,7 @@ export const CABLE_COST = {
 // passive SAI just extends the CO's reach if CO power tier supports (see reachBonus).
 export const CABINETS = {
   sai:  { label: 'Cross-Connect Cabinet', short: 'SAI', year: 1960, cost: 28000, maint: 40, powered: false, reset: false, reachBonus: 3, capLines: 600, maxRect: 24,
-          desc: 'A passive box of copper. Extends reach and keeps lines clear.' },
+          desc: 'A passive box of copper: keeps lines tidy, and stretches reach further for every CO power upgrade.' },
   dlc:  { label: 'Digital Loop Carrier', short: 'DLC', year: 1984, cost: 95000, maint: 220, powered: true, reset: true, capLines: 672, maxRect: 22,
           desc: 'A tiny powered switch outpost. Loops start fresh here; it needs grid power.' },
   fttn: { label: 'FTTN Node (VDSL2)', short: 'FTTN', year: 2006, cost: 135000, maint: 320, powered: true, reset: true, capLines: 384, maxRect: 14,
@@ -174,6 +174,8 @@ export const CONNECT_COST = { copper: 450, fttp: 750, fttpPassPerUnit: 900, dslP
 export const PRICES = {
   resLine: [[1984, 11], [1990, 12], [2000, 16], [2010, 22], [2025, 28]],
   bizLine: [[1984, 32], [2000, 38], [2025, 45]],
+  // vertical features per line: call waiting, caller ID (1988+), voicemail, *69 …
+  features: [[1984, 0.6], [1988, 1.5], [1992, 4], [1997, 6.5], [2003, 6], [2010, 3.5], [2020, 1.5]],
   ldPerMin: [[1984, 0.16], [1990, 0.12], [1997, 0.08], [2003, 0.04], [2008, 0.015], [2015, 0.0]],
   dialHourly: 2.95, // before flat rate: per hour online
   dialFlat: [[1996.9, 19.95], [2002, 14.95], [2008, 9.95]],

@@ -266,7 +266,7 @@ export function quake(S, mag, text) {
   const k = clamp((mag - 4.8) / 2, 0.1, 1);
   const nl = damageLinksIn(S, (x, y) => test(x, y) && rng() < 1.2 - Math.hypot(x - ex, y - ey) / r, 0.32 * k, 0.08 * k, 'Earthquake damage', 1.5);
   const nn = damageNodesIn(S, test, nd => nd.type === 'co' ? (nd.seismic ? 0.03 : 0.5 * k) : 0.25 * k, 'Earthquake damage', () => true, 2);
-  const nd = dropsDown(S, test, 0.15 * k, 0.01);
+  const nd = dropsDown(S, test, 0.08 * k, 0.006);
   const rect = { x0: Math.floor(ex - r), y0: Math.floor(ey - r), x1: Math.ceil(ex + r), y1: Math.ceil(ey + r) };
   if (mag > 5.4) powerCut(S, rect, 6 + mag * 6 * rng(), 'quake');
   G.disasters.push({ kind: 'quake', x: ex, y: ey, r, mag, until: G.time.year + 0.03, start: G.time.year });
@@ -329,7 +329,7 @@ function wind(S, w) {
   const cx = U.x0 + rng() * (U.x1 - U.x0), cy = U.y0 + rng() * (U.y1 - U.y0), r = 18 + rng() * 16;
   const test = (x, y) => Math.hypot(x - cx, y - cy) < r;
   const nl = damageLinksIn(S, test, 0.3, 0.0, 'Wind damage', 0.8);
-  const nd = dropsDown(S, test, 0.12, 0.008);
+  const nd = dropsDown(S, test, 0.05, 0.005);
   powerCut(S, { x0: Math.floor(cx - r), y0: Math.floor(cy - r), x1: Math.ceil(cx + r), y1: Math.ceil(cy + r) }, 6 + rng() * 18, 'wind');
   G.disasters.push({ kind: 'wind', x: cx, y: cy, r, until: G.time.year + 0.015, start: G.time.year });
   S.disaster({ kind: 'wind', title: 'Windstorm', text: `Gusts took down ${nl} aerial cable spans and ${nd} drop wires.`, x: cx, y: cy, r });

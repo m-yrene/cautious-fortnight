@@ -33,12 +33,20 @@ export function nextLinkTier(S, l) {
   return null;
 }
 
+// units of `tier` needed to carry at least `factor` × the current capacity
+export function unitsFor(cur, units, tier, factor = 1.25) {
+  const C = LINK_TIERS[cur], T = LINK_TIERS[tier];
+  const needMb = (C.mbps || 0) * units * factor, needCh = C.ch * units * factor;
+  const u = Math.max(1, Math.ceil(needMb / Math.max(0.001, T.mbps)), T.mbps ? 1 : Math.ceil(needCh / T.ch), Math.ceil(needCh / T.ch));
+  return Math.min(T.maxUnits, u);
+}
+
 function linkActions(S, l, prefix = '') {
   const T = LINK_TIERS[l.tier];
   const out = [];
   if (l.units < T.maxUnits) out.push(act(S, `${prefix}+1 ${T.label}`, 'upgradeLink', { id: l.id, tier: l.tier, units: l.units + 1 }, `Add capacity: ${T.desc}`));
   const nt = nextLinkTier(S, l);
-  if (nt) out.push(act(S, `${prefix}Upgrade to ${LINK_TIERS[nt].label}`, 'upgradeLink', { id: l.id, tier: nt, units: 1 }, LINK_TIERS[nt].desc));
+  if (nt) { const u = unitsFor(l.tier, l.units, nt); out.push(act(S, `${prefix}Upgrade to ${LINK_TIERS[nt].label}${u > 1 ? ' × ' + u : ''}`, 'upgradeLink', { id: l.id, tier: nt, units: u }, LINK_TIERS[nt].desc)); }
   if (!l.ug) out.push(act(S, `${prefix}Put underground`, 'undergroundLink', { id: l.id }, 'Undergrounding: expensive up front, but fire, wind and age mostly leave it alone.'));
   return out;
 }
@@ -200,13 +208,13 @@ export function inspect(S, t) {
     }
     if (n.ldUnits < T.maxUnits) actions.push(act(S, `+1 ${T.label} LD trunk`, 'upgradeNode', { id: n.id, what: 'ld', arg: { tier: n.ldTier, units: n.ldUnits + 1 } }, T.desc));
     const nt = nextLinkTier(S, { tier: n.ldTier });
-    if (nt) actions.push(act(S, `LD trunks → ${LINK_TIERS[nt].label}`, 'upgradeNode', { id: n.id, what: 'ld', arg: { tier: nt, units: 1 } }, LINK_TIERS[nt].desc));
+    if (nt) { const u = unitsFor(n.ldTier, n.ldUnits, nt); actions.push(act(S, `LD trunks → ${LINK_TIERS[nt].label}${u > 1 ? ' × ' + u : ''}`, 'upgradeNode', { id: n.id, what: 'ld', arg: { tier: nt, units: u } }, LINK_TIERS[nt].desc)); }
     if (y >= 1991) {
       const tt = n.transitTier || 't1';
       const TT = LINK_TIERS[tt];
       actions.push(act(S, n.transitTier ? `+1 ${TT.label} transit` : 'Buy T1 Internet transit', 'upgradeNode', { id: n.id, what: 'transit', arg: { tier: tt, units: n.transitTier ? n.transitUnits + 1 : 1 } }));
       const nt2 = n.transitTier ? nextLinkTier(S, { tier: n.transitTier }) : null;
-      if (nt2) actions.push(act(S, `Transit → ${LINK_TIERS[nt2].label}`, 'upgradeNode', { id: n.id, what: 'transit', arg: { tier: nt2, units: 1 } }, LINK_TIERS[nt2].desc));
+      if (nt2) { const u = unitsFor(n.transitTier, n.transitUnits, nt2); actions.push(act(S, `Transit → ${LINK_TIERS[nt2].label}${u > 1 ? ' × ' + u : ''}`, 'upgradeNode', { id: n.id, what: 'transit', arg: { tier: nt2, units: u } }, LINK_TIERS[nt2].desc)); }
       if (!n.meetMe) actions.push(act(S, 'Open a Meet-Me Room', 'upgradeNode', { id: n.id, what: 'meetMe' }, 'Meet-Me Room: meet me at our spot, got some memes I want to show you…'));
     }
     terms.push('Meet-Me Room', 'T1', 'T3');

@@ -52,10 +52,12 @@ export function addProject(S, p) {
   return proj;
 }
 
+const resetPeaks = o => { if (o && o._load) { o._load.peakBlock = 0; o._load.peakUtil = 0; o._load.peakData = 0; o._load.peakVoice = 0; } };
 export function applyProject(S, p) {
   const G = S.state;
   const a = p.apply;
   const n = a.id != null ? S.nodeById.get(a.id) : null;
+  resetPeaks(n); resetPeaks(a.id != null ? S.linkById.get(a.id) : null);
   switch (a.t) {
     case 'node': if (n) { n.constructing = false; n.progress = 1; S.news(`${n.name} is in service.`, 'build', n.x, n.y); } break;
     case 'link': { const l = S.linkById.get(a.id); if (l) { l.constructing = false; l.progress = 1; } break; }

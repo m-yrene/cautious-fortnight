@@ -52,8 +52,10 @@ export function reachFor(S, node, coiled) {
   let r;
   if (node.type === 'co') r = POWER_TIERS[node.powerTier || 0].reachKft;
   else if (node.kind === 'sai') {
+    // a passive cross-connect only stretches reach if the CO pushes more loop voltage
     const co = coOf(S, node);
-    r = (co ? POWER_TIERS[co.powerTier || 0].reachKft : 12) + CABINETS.sai.reachBonus;
+    const tier = co ? co.powerTier || 0 : 0;
+    r = POWER_TIERS[tier].reachKft + CABINETS.sai.reachBonus * tier;
   } else r = 12;
   return r + (coiled ? COIL_EXTRA_KFT : 0);
 }

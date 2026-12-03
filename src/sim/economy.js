@@ -137,7 +137,7 @@ export function monthly(S) {
   const adsBoost = (G.ads || 0) * 0.06;
   const pm = G.isp.priceMult || 1;
   const bondPenalty = G.bond ? 0.05 : 0;
-  G._dialOurs = G.isp.enabled ? clamp(0.28 + adsBoost + (1 - pm) * 0.8, 0.05, 0.75) : 0;
+  G._dialOurs = G.isp.enabled ? clamp(0.38 + adsBoost + (1 - pm) * 0.8, 0.05, 0.8) : 0;
 
   // ---- per-CO capacity accounting ----
   const coPortUse = new Map(), cabLineUse = new Map(), dslUse = new Map(), ponSubs = new Map();
@@ -309,6 +309,15 @@ export function monthly(S) {
   const erlRes = curveAt(DEMAND.voiceErlRes, y), erlBiz = curveAt(DEMAND.voiceErlBiz, y), ld = curveAt(DEMAND.ldShare, y);
   const bbRev = {};
   let copperPassed = 0, fiberPassed = 0, copperCondSum = 0;
+  // copper plant is retired automatically once every customer in a copper serving area is on fiber
+  const copperLive = new Map();
+  for (const b of G.buildings) if (b.cnode && !b.fiber && !b.constructing) copperLive.set(b.cnode, (copperLive.get(b.cnode) || 0) + 1);
+  for (const n of G.nodes) if ((n.type === 'cab' || n.type === 'co') && !n.constructing && n.kind !== 'fdh') {
+    const live = copperLive.get(n.id) || 0;
+    const had = G.buildings.some(b => b.cnode === n.id);
+    if (had && !live && !n.copperRetired) { n.copperRetired = true; S.news(`${n.name}: every customer is on fiber. The old copper is retired.`, 'build', n.x, n.y); }
+    else if (live && n.copperRetired) n.copperRetired = false;
+  }
   for (const b of G.buildings) {
     if (b.constructing) continue;
     if (b.biz) bizLines += b.lines; else resLines += b.lines;
@@ -318,10 +327,11 @@ export function monthly(S) {
     clec += b.clec;
     if (b.usf) usfLines += b.lines + b.bb;
     if (b.cnode && !b.fiber) { copperPassed += b.units; copperCondSum += b.units * b.copperCond; }
-    else if (b.cnode && b.fiber) copperPassed += b.units * 0.35; // old copper still in the ground
+    else if (b.cnode && b.fiber && copperLive.get(b.cnode)) copperPassed += b.units * 0.5; // two networks until the job's done
     if (b.fnode) fiberPassed += b.units;
   }
   rev.local = (resLines * curveAt(PRICES.resLine, y) + bizLines * curveAt(PRICES.bizLine, y));
+  rev.features = (resLines + bizLines) * curveAt(PRICES.features, y) * (y >= REGULATION.priceCapYear ? 1 : 0.5);
   if (G.reg.regime === 'pricecap') {
     // price caps froze what rate-of-return had been paying as access charges & support, which then erode:
     // slowly through the 90s, faster with VoIP, and steeply after the 2011 intercarrier-compensation reform.
@@ -383,13 +393,13 @@ export function monthly(S) {
   if (G._monthOther) { cost.other = G._monthOther; G._monthOther = 0; }
 
   // regulation: rate-of-return true-up
-  const regulated = rev.local + rev.longDistance;
+  const regulated = rev.local + rev.longDistance + (rev.features || 0);
   const opex = Object.entries(cost).filter(([k]) => k !== 'construction' && k !== 'fines' && k !== 'connections').reduce((a, [, v]) => a + v, 0);
   const depreciation = G.fin.rateBase / (COSTS.depreciationLife * 12);
   G.fin.rateBase = Math.max(0, G.fin.rateBase - depreciation) + connCost;
   if (G.reg.regime === 'ror') {
     const requirement = opex + depreciation + PRICES.rorAllowed / 12 * G.fin.rateBase;
-    const other = Object.entries(rev).filter(([k]) => k !== 'local' && k !== 'longDistance').reduce((a, [, v]) => a + v, 0);
+    const other = Object.entries(rev).filter(([k]) => k !== 'local' && k !== 'longDistance' && k !== 'features').reduce((a, [, v]) => a + v, 0);
     const gap = requirement - (regulated + other);
     if (gap > 0) rev.rateCase = Math.min(gap, regulated * 1.2);
     else rev.rateCase = Math.max(gap * 0.5, -regulated * 0.3);
@@ -453,8 +463,8 @@ export function monthly(S) {
   if (G._lastYear !== yr) {
     if (G._lastYear) {
       const ya = st.yAtt > 0 ? 1 - st.yFail / st.yAtt : 1;
-      st.years.push({ y: G._lastYear, avail: ya });
-      st.yAtt = 0; st.yFail = 0;
+      st.years.push({ y: G._lastYear, avail: ya, causes: Object.fromEntries(Object.entries(st.yCause || {}).map(([k, v]) => [k, v / Math.max(1, st.yAtt)])) });
+      st.yAttPrev = st.yAtt; st.yAtt = 0; st.yFail = 0; st.yCause = {};
     }
     G._lastYear = yr;
   }
