@@ -244,6 +244,7 @@ function createBars(group) {
   const aData = new THREE.InstancedBufferAttribute(data, 4).setUsage(THREE.DynamicDrawUsage);
   const aCol = new THREE.InstancedBufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('iPos', aPos); geo.setAttribute('iData', aData); geo.setAttribute('iCol', aCol);
+  const attrs = [aPos, aData, aCol];
   geo.instanceCount = 0;
   const mat = new THREE.ShaderMaterial({
     vertexShader: BAR_VS, fragmentShader: BAR_FS, transparent: true, depthTest: false, depthWrite: false,
@@ -266,7 +267,7 @@ function createBars(group) {
     end() {
       geo.instanceCount = n; mesh.visible = n > 0;
       if (!n) return;
-      for (const a of [aPos, aData, aCol]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
+      for (const a of attrs) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
     },
     dispose() { group.remove(mesh); geo.dispose(); mat.dispose(); },
   };
@@ -312,6 +313,7 @@ function createPools(group, cap) {
   const aB = new THREE.InstancedBufferAttribute(B, 4).setUsage(THREE.DynamicDrawUsage);
   const aC = new THREE.InstancedBufferAttribute(Cc, 3).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('iA', aA); geo.setAttribute('iB', aB); geo.setAttribute('iC', aC);
+  const attrs = [aA, aB, aC];
   geo.instanceCount = 0;
   const mat = new THREE.ShaderMaterial({
     vertexShader: POOL_VS, fragmentShader: POOL_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide,
@@ -333,7 +335,7 @@ function createPools(group, cap) {
     end() {
       geo.instanceCount = n; mesh.visible = n > 0;
       if (!n) return;
-      for (const a of [aA, aB, aC]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
+      for (const a of attrs) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
     },
     dispose() { group.remove(mesh); geo.dispose(); mat.dispose(); },
   };
@@ -351,6 +353,8 @@ const PS = 1.25;      // workers and cones
 const BAR_LINE = srgb(0x45c8ff), BAR_REPAIR = srgb(0xffa832);
 const L_HEAD = srgb(0xfff1c8), L_TAIL = srgb(0xff3020), L_AMBER = srgb(0xffa21a), L_WORK = srgb(0xffe9b8), DUST = srgb(0xb09670);
 const AERIAL = { cable: 1, drop: 1, feeder: 1, upgrade: 1 };
+const CONES_TRENCH = [[-0.6, -0.12], [-0.38, -0.17], [0.38, -0.16]], CONES_TRUCK = [[-0.46, -0.06], [-0.42, -0.18], [0.42, -0.16]];
+const SIDES_HEAD = [-0.058, 0.058], SIDES_TAIL = [-0.07, 0.07];
 const MOVING_STAGE = { cable: 1, trench: 1, feeder: 1 };
 
 export function createCrews(sim, U, terrain, group, opts = {}) {
@@ -446,7 +450,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
 
   // ---------- vehicles ----------
   const vehicles = new Map(); // crew id → vehicle
-  let frameNo = 0, seed = 1;
+  let frameNo = 0, seed = 1, atime = 0;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   function newVehicle(kind, x, z, h) {
     return {
@@ -612,6 +616,9 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     frameNo++;
     const night = env ? env.night || 0 : 0;
     const paused = G.time.paused || !G.time.speed;
+    // trucks, booms and workers run on game time (frozen while paused, quicker at 3×/9× so they keep up)
+    const adt = paused ? 0 : dt * Math.min(3, Math.max(1, G.time.speed));
+    atime += adt;
     const pxu = opts.pxPerUnit ? opts.pxPerUnit() : 20, d = dpr();
     // depot
     const dep = wv.idle.depot;
@@ -670,7 +677,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
           const pts = routeTo(v, s);
           if (pts) { v.route = null; v.wait = pts; v.creep = false; } else { vehicles.delete(v.id); continue; }
         }
-        v.life += dt;
+        v.life += adt;
         if ((!v.route && !v.wait && v.life > 0.3) || v.life > 14) vehicles.delete(v.id);
       }
     }
@@ -679,16 +686,9 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     // ---- simulate + draw ----
     for (const k in I) I[k].begin();
     bars.begin(); pools.begin();
-    let nl = 0, nd = dust.count;
+    nl = 0;
+    let nd = dust.count;
     const L = lights;
-    const addLight = (x, y, z, col, size, shape, alpha) => { if (nl < L.cap && alpha > 0.01) L.set(nl++, x, y, z, col, size, shape, alpha); };
-    const headlights = (v, y, amt) => {
-      if (amt <= 0.02) return;
-      const k = VS * v.scale;
-      for (const s of [-0.058, 0.058]) { toWorld(v, 0.245 * k, s * k, _w); addLight(_w[0], y + 0.085 * k, _w[1], L_HEAD, 0.2, 9, amt); }
-      toWorld(v, 0.32 * k + 0.55, 0, _w); pools.add(_w[0], terrain.groundH(_w[0], _w[1]) + 0.02, _w[1], v.h, 0.6, 0.32, 0.55 * amt, 1, L_HEAD);
-      for (const s of [-0.07, 0.07]) { toWorld(v, -0.245 * k, s * k, _w); addLight(_w[0], y + 0.088 * k, _w[1], L_TAIL, 0.1, 9, 0.85 * amt); }
-    };
 
     for (const v of vehicles.values()) {
       const c = v.crew;
@@ -699,13 +699,13 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
         if (v.stage !== c.stage) v.stage = c.stage;
         retarget(v, c);
       }
-      drive(v, dt);
+      drive(v, adt);
       const working = !!c && !v.moving && !v.wait && !v.route;
       // boom
       const boomStage = c && ((v.type === 'bucket' && AERIAL[c.stage] && !(c.stage === 'upgrade' && c.targetType === 'node')) || v.type === 'crane');
       const wantBoom = boomStage && !v.wait && (working || v.creep);
-      v.boomT = clamp01(v.boomT + (wantBoom ? dt * 0.9 : -dt * 1.8));
-      v.deploy = clamp01(v.deploy + (working ? dt * 2.2 : -dt * 4));
+      v.boomT = clamp01(v.boomT + (wantBoom ? adt * 0.9 : -adt * 1.8));
+      v.deploy = clamp01(v.deploy + (working ? adt * 2.2 : -adt * 4));
       const vy = vehicleMatrix(v, v.m);
       const inst = v.type === 'svc' ? I.svc : v.type === 'trench' ? I.trench : v.type === 'crane' ? I.crane : I.bucket;
       inst.add(v.m);
@@ -723,7 +723,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
             toLocal(v, t[0], t[1], _l);
             const px = piv[0] * VS, dd = Math.hypot(_l[0] - px, _l[1]) || 1, reach = Math.min(dd, 0.75);
             toWorld(v, px + (_l[0] - px) / dd * reach, _l[1] / dd * reach, _w);
-            tx = _w[0]; tz = _w[1]; ty = vy + 0.62 + 0.03 * Math.sin(time * 0.9 + v.ph);
+            tx = _w[0]; tz = _w[1]; ty = vy + 0.62 + 0.03 * Math.sin(atime * 0.9 + v.ph);
           } else if (c.stage === 'drop' && c.target) {
             toLocal(v, c.target[0], c.target[1], _l);
             const px = piv[0] * VS, dd = Math.hypot(_l[0] - px, _l[1]) || 1, reach = Math.max(0.25, Math.min(dd - 0.3, 0.7));
@@ -735,7 +735,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
             toWorld(v, 0.0, 0.45, _w); tx = _w[0]; tz = _w[1]; ty = terrain.groundH(tx, tz) + 0.5;
           }
           toLocal(v, tx, tz, _l);
-          const fx = _l[0] / VS - piv[0], rz = _l[1] / VS, dy = (ty - vy) / VS - piv[1] + 0.065 + 0.012 * Math.sin(time * 1.3 + v.ph);
+          const fx = _l[0] / VS - piv[0], rz = _l[1] / VS, dy = (ty - vy) / VS - piv[1] + 0.065 + 0.012 * Math.sin(atime * 1.3 + v.ph);
           const hor = Math.hypot(fx, rz);
           yawW = Math.atan2(-rz, fx); pitchW = Math.atan2(dy, hor); lenW = Math.max(0.2, Math.min(0.85, Math.hypot(hor, dy)));
         }
@@ -756,9 +756,9 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
       const dep = v.deploy * v.scale;
       if (dep > 0.02) {
         const cs = ease(dep);
-        const conePos = v.type === 'trench' ? [[-0.6, -0.12], [-0.38, -0.17], [0.38, -0.16]] : [[-0.46, -0.06], [-0.42, -0.18], [0.42, -0.16]];
-        for (const [lx, lz] of conePos) {
-          toWorld(v, lx, lz, _w);
+        const conePos = v.type === 'trench' ? CONES_TRENCH : CONES_TRUCK;
+        for (let ci = 0; ci < 3; ci++) {
+          toWorld(v, conePos[ci][0], conePos[ci][1], _w);
           _m.compose(_p.set(_w[0], terrain.groundH(_w[0], _w[1]), _w[1]), _q.identity(), _s.set(cs * PS, cs * PS, cs * PS));
           I.cone.add(_m);
         }
@@ -769,17 +769,17 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
         if (v.type === 'trench') { toWorld(v, -0.68, 0.06, _w); ax = _w[0]; az = _w[1]; ah = v.h; }
         else if (up) { toWorld(v, -0.4, 0.16, _w); ax = _w[0]; az = _w[1]; ah = Math.atan2(v.tip[2] - az, v.tip[0] - ax); }
         else { ax = sx; az = sz; toWorld(v, 0, 0, _w2); ah = Math.atan2(sz - _w2[1], sx - _w2[0]); ax += Math.cos(ah) * -0.02; }
-        addWorker(ax, az, ah, cs, time * 2 + v.ph, 0);
+        addWorker(ax, az, ah, cs, atime * 2 + v.ph, 0);
         toWorld(v, -0.06, 0.17, _w2);
-        const ph = ((time * 0.22 + v.ph) % 1 + 1) % 1, tri = ph < 0.5 ? ph * 2 : 2 - ph * 2, k = ease((tri - 0.15) / 0.7);
+        const ph = ((atime * 0.22 + v.ph) % 1 + 1) % 1, tri = ph < 0.5 ? ph * 2 : 2 - ph * 2, k = ease((tri - 0.15) / 0.7);
         const bx = _w2[0] + (sx - _w2[0]) * k, bz = _w2[1] + (sz - _w2[1]) * k;
         const walking = tri > 0.15 && tri < 0.85;
         const bh = Math.atan2(sz - _w2[1], sx - _w2[0]) + (ph < 0.5 ? 0 : Math.PI);
-        addWorker(bx, bz, bh, cs, time * 9 + v.ph, walking ? 1 : 0);
+        addWorker(bx, bz, bh, cs, atime * 9 + v.ph, walking ? 1 : 0);
       }
       // dust from the trencher
       if (v.type === 'trench' && working && !paused) {
-        v.dustT -= dt;
+        v.dustT -= adt;
         if (v.dustT <= 0 && nd < dust.cap) {
           v.dustT = 0.12;
           toWorld(v, -0.44 + (rnd() - 0.5) * 0.08, 0.1 + (rnd() - 0.5) * 0.1, _w);
@@ -817,17 +817,8 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
 
     // idle rows at the depot
     const showL = Math.max(0, idleLine - retL), showR = Math.max(0, idleRep - retR);
-    const parked = (s, inst, kind) => {
-      const pv = parkedV; pv.x = s.x; pv.z = s.z; pv.h = s.h; pv.scale = 1;
-      vehicleMatrix(pv, _pm);
-      inst.add(_pm);
-      if (kind === 'line') {
-        boomMatrices(_pm, BUCKET_PIVOT, Math.PI, -0.035, 0.27, _armM, _tipM);
-        I.arm.setColor(I.arm.add(_armM), 1, 1, 1); I.basket.add(_tipM);
-      }
-    };
-    for (let i = 0; i < showL && i < slots.line.length; i++) parked(slots.line[i], I.bucket, 'line');
-    for (let i = 0; i < showR && i < slots.repair.length; i++) parked(slots.repair[i], I.svc, 'repair');
+    for (let i = 0; i < showL && i < slots.line.length; i++) parked(slots.line[i], I.bucket, true);
+    for (let i = 0; i < showR && i < slots.repair.length; i++) parked(slots.repair[i], I.svc, false);
 
     // queued projects: waiting-for-a-crew markers
     qStampN++;
@@ -869,6 +860,24 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
   }
 
   const parkedV = { x: 0, z: 0, h: 0, scale: 1 };
+  let nl = 0;
+  function addLight(x, y, z, col, size, shape, alpha) { if (nl < lights.cap && alpha > 0.01) lights.set(nl++, x, y, z, col, size, shape, alpha); }
+  function headlights(v, y, amt) {
+    if (amt <= 0.02) return;
+    const k = VS * v.scale;
+    for (const s of SIDES_HEAD) { toWorld(v, 0.245 * k, s * k, _w); addLight(_w[0], y + 0.085 * k, _w[1], L_HEAD, 0.2, 9, amt); }
+    toWorld(v, 0.32 * k + 0.55, 0, _w); pools.add(_w[0], terrain.groundH(_w[0], _w[1]) + 0.02, _w[1], v.h, 0.6, 0.32, 0.55 * amt, 1, L_HEAD);
+    for (const s of SIDES_TAIL) { toWorld(v, -0.245 * k, s * k, _w); addLight(_w[0], y + 0.088 * k, _w[1], L_TAIL, 0.1, 9, 0.85 * amt); }
+  }
+  function parked(s, inst, line) {
+    const pv = parkedV; pv.x = s.x; pv.z = s.z; pv.h = s.h; pv.scale = 1;
+    vehicleMatrix(pv, _pm);
+    inst.add(_pm);
+    if (line) {
+      boomMatrices(_pm, BUCKET_PIVOT, Math.PI, -0.035, 0.27, _armM, _tipM);
+      I.arm.setColor(I.arm.add(_armM), 1, 1, 1); I.basket.add(_tipM);
+    }
+  }
   function addWorker(x, z, h, s, t, walk) {
     const y = terrain.groundH(x, z) + (walk ? Math.abs(Math.sin(t)) * 0.008 : 0);
     _e.set(0, -h, 0);

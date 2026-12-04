@@ -58,13 +58,15 @@ export function workView(S) {
         const st = serviceTile(S, b) || [b.x, b.y];
         const f = b.foot || 1;
         pos = { x: st[0] + 0.5, z: st[1] + 0.5, heading: Math.abs(st[0] - b.x) > Math.abs(st[1] - b.y) ? Math.PI / 2 : 0, target: [b.x + f / 2, b.y + f / 2] };
-        stage = 'drop'; targetType = 'building'; targetId = b.id;
+        stage = 'drop'; targetType = 'building'; targetId = b.id; pos.ug = !!s[2];
       }
     } else if (a.t === 'link' || a.t === 'ug' || (a.t === 'upLink')) {
       const l = S.linkById.get(a.id);
       if (!l) continue;
       const moving = a.t !== 'upLink' || (p.dur > 0.035);
       pos = moving ? along(l.path, p.progress) : along(l.path, 0);
+      // aim at the pole line of the tile the crew is on
+      if (pos && !l.ug && a.t !== 'ug') { const tx = Math.floor(pos.x), ty = Math.floor(pos.z); pos.target = poleSpot(M, tx, ty); }
       stage = a.t === 'ug' ? 'trench' : a.t === 'link' ? (p.kind === 'feeder' ? 'feeder' : 'cable') : 'upgrade';
       targetType = 'link'; targetId = l.id;
     } else if (a.id != null && S.nodeById.get(a.id)) {
@@ -82,7 +84,7 @@ export function workView(S) {
       stage = a.t === 'brushUg' ? 'trench' : 'upgrade';
     }
     if (!pos) pos = { x: (p.x || 0) + 0.5, z: (p.y || 0) + 0.5, heading: 0 };
-    crews.push({ id: 'p' + p.id, kind: 'line', projectId: p.id, stage, stageLabel: STAGE_LABEL[stage] || 'Working', label: p.label, progress: Math.max(0, Math.min(1, p.progress)), x: pos.x, z: pos.z, heading: pos.heading || 0, target: pos.target || null, targetType, targetId });
+    crews.push({ id: 'p' + p.id, kind: 'line', projectId: p.id, stage, stageLabel: STAGE_LABEL[stage] || 'Working', label: p.label, progress: Math.max(0, Math.min(1, p.progress)), x: pos.x, z: pos.z, heading: pos.heading || 0, target: pos.target || null, targetType, targetId, ug: !!pos.ug });
   }
   // repair crews go to the worst damage first (same order repairs() uses)
   const dmg = [];
@@ -112,6 +114,11 @@ export function workView(S) {
     }
     plans.push({ projectId: p.id, active: activeIds.has(p.id), auto: !!p.auto, tiles, drops, progress: p.progress });
   }
-  const queued = G.projects.filter(p => !activeIds.has(p.id)).map(p => ({ projectId: p.id, label: p.label, x: (p.x || 0) + 0.5, z: (p.y || 0) + 0.5, kind: p.kind || p.apply.t, blocked: !!(p.after && p.after.length) }));
+  const queued = G.projects.filter(p => !activeIds.has(p.id)).map(p => {
+    // markers stand on the street: node work at the node's access tile
+    const n = p.apply && p.apply.id != null && p.apply.t !== 'link' && p.apply.t !== 'upLink' && p.apply.t !== 'ug' ? S.nodeById.get(p.apply.id) : null;
+    const at = n ? nodeAccess(S, n) : [p.x || 0, p.y || 0];
+    return { projectId: p.id, label: p.label, x: at[0] + 0.5, z: at[1] + 0.5, kind: p.kind || p.apply.t, blocked: !!(p.after && p.after.length) };
+  });
   return { crews, plans, queued, idle: { line: idleLine, repair: idleRepair, depot }, rev: (G._rev.work || 0) };
 }

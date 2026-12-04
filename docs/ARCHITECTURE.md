@@ -211,9 +211,9 @@ progress passes them (cable appears tile by tile, a home gets dial tone when its
 ```js
 { crews: [{ id, kind: 'line'|'repair', projectId, stage /* setup cable trench drop feeder build upgrade splice repair */,
             stageLabel, label, progress /*0..1*/, x, z /*world*/, heading /*radians, atan2(dz, dx)*/,
-            target: [wx, wz] | null /* what they work on: pole, house, node centre */, targetType, targetId }],
+            target: [wx, wz] | null /* what they work on: pole, house, node centre */, targetType, targetId, ug /* underground drop */ }],
   plans: [{ projectId, active, auto, tiles: [[x, y, code]…] /* street cable still to build */, drops: [buildingIds], progress }],
-  queued: [{ projectId, label, x, z, kind, blocked }],      // waiting for a free crew (or for an earlier step)
+  queued: [{ projectId, label, x, z, kind, blocked }],      // waiting for a free crew (or an earlier step); x,z on the street
   idle: { line, repair, depot: {x, z, heading, target} },   // crews with nothing to do park at the first CO
   rev }                                                    // G._rev.work: plans/queue changed
 ```
