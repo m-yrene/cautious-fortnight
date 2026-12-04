@@ -12,6 +12,8 @@ import { timeline, rollDisasters, processWarnings, repairs, expirePower, yearly,
 import { ACTIONS, progressProjects, spend, addProject, affordable, cancelProjectsFor, countPorts } from './actions.js';
 import { automation } from './automation.js';
 import { computePower, prewire, serviceTile, nodeAccess } from './plant.js';
+import { tractAt, ensureTracts } from './areas.js';
+import { tractInfo, legsOf } from './routing.js';
 import { workView, crewStep, syncCrewSlots, repairCapFor } from './work.js';
 import { autopilotMonth, autopilotAlerts } from './autopilot.js';
 import * as V from './views.js';
@@ -363,6 +365,10 @@ export function createSim() {
   S.workView = () => workView(S);
   S.serviceTile = (id) => { const b = S.bById.get(id); return b ? serviceTile(S, b) : null; };
   S.nodeAccess = (id) => { const n = S.nodeById.get(id); return n ? nodeAccess(S, n) : null; };
+  // service-area tracts and cable legs (routing.js / areas.js, see ARCHITECTURE.md)
+  S.tractAt = (x, y) => { ensureTracts(S.map); return tractAt(S, x, y); };
+  S.tractInfo = (tract, nodeId) => tractInfo(S, tract, nodeId != null ? S.nodeById.get(nodeId) : null);
+  S.legsOf = (id) => legsOf(S, S.bById.get(id));
   // the tutorial's first job: an unwired home near the first CO that a crew can reach
   S.tutorialTarget = () => {
     const G = S.state;

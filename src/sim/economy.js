@@ -8,6 +8,7 @@ import { clamp, inRect, fmtMoney } from './util.js';
 import { assignServing, bbCapability, coOf, isLive } from './network.js';
 import { refreshOutages, usfPromised } from './events.js';
 import { computePower } from './plant.js';
+import { ispMonthly } from './isps.js';
 
 const DAY_HOURS_EQUIV = 6; // erlang busy-hour → daily erlang-hours
 export const hash01 = (n) => { let x = Math.imul(n ^ 0x5bd1e995, 0x27d4eb2d); x ^= x >>> 15; x = Math.imul(x, 0x165667b1); x ^= x >>> 13; return ((x >>> 0) % 10000) / 10000; };
@@ -349,6 +350,7 @@ export function monthly(S) {
   const hub = G.nodes.find(n => n.type === 'hub');
   const rivalPeak = G._rivalDialPeak || 0;
   rev.isps = rivalPeak * PRICES.rivalTrunkPerCh * (hub && hub.meetMe ? 1.3 : 1) + (hub && hub.meetMe ? (G._rivalMbPeak || 0) * curveAt(PRICES.transitPerMbps, y) : 0);
+  ispMonthly(S, rev); // local ISPs: PRI lines on CO ports, backhaul orders (isps.js); replaces rev.isps once they exist
   let cages = 0; for (const n of G.nodes) if (n.type === 'co') cages += n.colo || 0;
   rev.wholesale = clec * curveAt(PRICES.lluWholesale, y) + (lluOn ? Math.min(cages, Math.ceil(clec / 150) + 1) * PRICES.coloPerCage : 0);
   if (G.reg.fttnShared) {

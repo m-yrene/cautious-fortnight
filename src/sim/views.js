@@ -8,6 +8,7 @@ import { coOf, bbCapability, isLive } from './network.js';
 import { creditLimitOf } from './economy.js';
 import { adslYear } from './actions.js';
 import { isPowered } from './events.js';
+import { ispInspect } from './isps.js';
 
 const STREETS = ['Orange', 'Lemon', 'Jacaranda', 'Sepulveda', 'Mesa', 'Palm', 'Mission', 'Arroyo', 'Citrus', 'Olive', 'Pacific', 'Vista', 'Canyon', 'Sunset', 'Rancho', 'Valencia', 'Magnolia', 'Laurel', 'Cypress', 'Del Mar'];
 const SUFFIX = ['Ave', 'St', 'Blvd', 'Dr', 'Way', 'Ln', 'Ct', 'Pl'];
@@ -169,7 +170,8 @@ export function inspect(S, t) {
     actions.push(act(S, n.coils ? 'Pull load coils' : 'Load-coil long loops', 'upgradeNode', { id: n.id, what: 'coils', arg: !n.coils }, 'Load Coils: extend reach by blocking high-frequency noise.'));
     if (uplink) for (const a of linkActions(S, uplink, 'Trunk: ')) actions.push(a);
     terms.push('Central Office', 'Busy Hour');
-    return { title: n.name, subtitle: `Central Office · since ${Math.floor(n.built)}`, rows, bars, actions, interior: true, terms, focus: { x: n.x, y: n.y }, rect: n.rect };
+    if (n.tracts && n.tracts.length) rows.push(['Added tracts', String(n.tracts.length)]);
+    return { title: n.name, subtitle: `Central Office · since ${Math.floor(n.built)}`, rows, bars, actions, interior: true, terms, focus: { x: n.x, y: n.y }, rect: n.rect, tracts: n.tracts || [] };
   }
   if (n.type === 'cab') {
     const def = CABINETS[n.kind];
@@ -205,8 +207,9 @@ export function inspect(S, t) {
     actions.push(act(S, 'Remove cabinet', 'demolish', { id: n.id }));
     terms.push(n.kind === 'sai' ? 'Cross-Connect Cabinet' : n.kind === 'dlc' ? 'Digital Loop Carrier' : n.kind === 'fttn' ? 'FTTN' : 'FTTP');
     bars.push({ label: 'Load', value: Math.min(1, ld.peakUtil || 0), text: fmtPct(ld.peakUtil || 0, 0) });
-    return { title: n.name, subtitle: def.label, rows, bars, actions, interior: false, terms, focus: { x: n.x, y: n.y }, rect: n.rect };
+    return { title: n.name, subtitle: def.label, rows, bars, actions, interior: false, terms, focus: { x: n.x, y: n.y }, rect: n.rect, tracts: n.tracts || [] };
   }
+  if (n.type === 'isp') return ispInspect(S, n); // local ISP (isps.js)
   if (n.type === 'hub') {
     const T = LINK_TIERS[n.ldTier];
     rows.push(['Long-distance trunks', `${T.label} × ${n.ldUnits} = ${T.ch * n.ldUnits} circuits`]);
