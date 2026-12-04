@@ -6,7 +6,7 @@ import {
 } from '../config.js';
 import { clamp, inRect, fmtMoney } from './util.js';
 import { assignServing, bbCapability, coOf, isLive } from './network.js';
-import { refreshOutages } from './events.js';
+import { refreshOutages, usfPromised } from './events.js';
 import { computePower } from './plant.js';
 
 const DAY_HOURS_EQUIV = 6; // erlang busy-hour → daily erlang-hours
@@ -169,7 +169,7 @@ export function monthly(S) {
   let connCost = 0, waitingTotal = 0, lines = 0, bbSubs = 0, complaintsTotal = 0, fiberCut = 0;
   const causeCount = {};
   const cutover = G.rules.autoCutover !== 'manual';
-  const usfSpeed = y < 2012 ? 4 : y < 2018 ? 10 : 25;
+  const usfPromise = usfPromised(S); // each home is held to the speed its bid promised, while the bid is audited
   for (const b of G.buildings) {
     if (b.constructing) { b.complaints = 0; continue; }
     const def = BUILDING_KINDS[b.kind];
@@ -180,6 +180,7 @@ export function monthly(S) {
       const co = f && coOf(S, f);
       if (co && f && isLive(f) && oltRoom(S, co, ponSubs)) {
         b.fiber = true; b.wired = true; fiberCut++;
+        if (b.bb > 0) ponSubs.set(f.id, (ponSubs.get(f.id) || 0) + b.bb); // later cutovers this month see it
         const cost = CONNECT_COST.fttp * Math.max(1, b.lines + b.bb * 0.5) * (G.rd.fiber ? 0.85 : 1);
         connCost += cost; crewConnect -= Math.max(1, b.units * 0.3);
         b.node = f.id; G._rev.network++;
@@ -265,7 +266,8 @@ export function monthly(S) {
     if (b.bb > 0) b.dial = Math.max(0, b.dial - b.bb);
     b.bbWant = Math.floor(wantB + hash01(b.lot * 23 + 11));
     // usf obligation tracking
-    if (b.usf && b.bbMbps < usfSpeed) b._usfShort = true; else b._usfShort = false;
+    const promised = b.usf ? usfPromise.get(b.id) : undefined;
+    b._usfShort = promised !== undefined && b.bbMbps < promised;
 
     // ---- satisfaction & complaints ----
     const comp = {};
@@ -388,18 +390,24 @@ export function monthly(S) {
   cost.centralOffices = coCost; cost.cabinets = cabCost; cost.cable = linkCost;
   cost.copperPlant = copperPassed * 1.15 * (1 + 2.2 * Math.pow(1 - avgCopperCond, 2));
   cost.fiberPlant = fiberPassed * 0.35;
-  cost.connections = connCost + (G._monthConn || 0); G._monthConn = 0;
+  // Spending charged to cash when it happened (spend(), paid fines, …) is collected in the G._month* buckets.
+  // It shows in this month's report but must not leave cash a second time below.
+  const paid = { construction: G._monthCapex || 0, connections: G._monthConn || 0, fines: G._monthFines || 0, other: G._monthOther || 0 };
+  G._monthCapex = 0; G._monthConn = 0; G._monthFines = 0; G._monthOther = 0;
+  cost.connections = connCost + paid.connections;
   cost.interest = G.fin.debt * curveAt(COSTS.interestRate, y) / 12 * (G.bond ? 1.4 : 1);
   cost.advertising = (G.ads || 0) * COSTS.advertisingUnit;
-  if (G._monthCapex) { cost.construction = G._monthCapex; G._monthCapex = 0; }
-  if (G._monthFines) { cost.fines = G._monthFines; G._monthFines = 0; }
-  if (G._monthOther) { cost.other = G._monthOther; G._monthOther = 0; }
+  if (paid.construction) cost.construction = paid.construction;
+  if (paid.fines) cost.fines = paid.fines;
+  if (paid.other) cost.other = paid.other;
 
   // regulation: rate-of-return true-up
   const regulated = rev.local + rev.longDistance + (rev.features || 0);
   const opex = Object.entries(cost).filter(([k]) => k !== 'construction' && k !== 'fines' && k !== 'connections').reduce((a, [, v]) => a + v, 0);
   const depreciation = G.fin.rateBase / (COSTS.depreciationLife * 12);
-  G.fin.rateBase = Math.max(0, G.fin.rateBase - depreciation) + connCost;
+  // connection work (jumpers, fiber cutovers, drops) is capitalised like the old service orders;
+  // construction joined the rate base when it was ordered (spend()); fines are never recoverable
+  G.fin.rateBase = Math.max(0, G.fin.rateBase - depreciation) + cost.connections;
   if (G.reg.regime === 'ror') {
     const requirement = opex + depreciation + PRICES.rorAllowed / 12 * G.fin.rateBase;
     const other = Object.entries(rev).filter(([k]) => k !== 'local' && k !== 'longDistance' && k !== 'features').reduce((a, [, v]) => a + v, 0);
@@ -411,8 +419,8 @@ export function monthly(S) {
   }
   const R = Object.values(rev).reduce((a, v) => a + v, 0);
   const C = Object.values(cost).reduce((a, v) => a + v, 0);
-  const capexCash = cost.construction || 0;
-  const net = R - (C - capexCash); // capex already deducted from cash at order time
+  const prepaid = paid.construction + paid.connections + paid.fines + paid.other;
+  const net = R - (C - prepaid); // cash movement now: every dollar leaves cash exactly once
   G.fin.cash += net;
   G.fin.lastMonth = { rev, cost, net: R - C, R, C };
   G.fin.ytdRev = (G.fin.ytdRev || 0) + R;
@@ -493,7 +501,7 @@ function oltRoom(S, co, ponSubs) {
   if (!co.olt || !co.olt.ports) return false;
   let pons = 0;
   const G = S.state;
-  for (const n of G.nodes) if (n.type === 'cab' && n.kind === 'fdh' && coOf(S, n) === co) pons += Math.ceil(((n._ponSubs || 0) + 1) / 32);
+  for (const n of G.nodes) if (n.type === 'cab' && n.kind === 'fdh' && coOf(S, n) === co) pons += Math.ceil(((ponSubs.get(n.id) || 0) + 1) / 32);
   return pons <= co.olt.ports;
 }
 
@@ -586,7 +594,7 @@ function regulator(S, complaintsMo, lines) {
   } else {
     R.notices = Math.max(0, (R.notices || 0) - 1);
     R.standing = Math.min(1, R.standing + 0.03);
-    if (R.strikes > 0 && Math.random() < 0.04) R.strikes--;
+    if (R.strikes > 0 && S.rng() < 0.04) R.strikes--;
   }
   if (R.strikes >= 3 && !G.bond) {
     G._bondWhy = 'strikes';

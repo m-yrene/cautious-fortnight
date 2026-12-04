@@ -29,7 +29,7 @@ function affordable(S, cost) {
 export function spend(S, cost, area, capex = true) {
   const G = S.state;
   if (cost <= 0) return;
-  if (G.mode === 'sandbox') { G._monthCapex = (G._monthCapex || 0) + cost; return; }
+  if (G.mode === 'sandbox') { if (capex) G._monthCapex = (G._monthCapex || 0) + cost; return; }
   if (G.bond) G.bond.capex = Math.max(0, (G.bond.capex || 0) - cost);
   G.fin.cash -= cost;
   if (G.fin.cash < 0 && G.bond) { G.bond.owed += -G.fin.cash; G.fin.cash = 0; }
