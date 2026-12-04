@@ -55,7 +55,7 @@ export function createRenderer(canvas, sim) {
     fx.onShake((v) => camCtl.shake(v));
     const overlays = createOverlays(sim, U, terrain, group, heightOf);
     const poles = createPoles(sim, U, terrain, group, { heightOf });
-    const crews = createCrews(sim, U, terrain, group, { heightOf, camera: () => camCtl.camera, pxPerUnit: () => camCtl.pxPerUnit * renderer.getPixelRatio() });
+    const crews = createCrews(sim, U, terrain, group, { heightOf, camera: () => camCtl.camera, pxPerUnit: () => camCtl.pxPerUnit * renderer.getPixelRatio(), dpr: () => renderer.getPixelRatio() });
     world = { group, terrain, buildings, trees, network, particles, fx, overlays, poles, crews, heightOf, map: sim.map };
     last.b = last.n = last.l = -1; last.unlocked = '';
     quality = null;

@@ -151,12 +151,76 @@ export function cellTowerModel(lattice) {
   return b;
 }
 
+// Our own (telephone company) pole: shorter than a power pole, no crossarm, a cable clamp at
+// communications height. Rotationally near-symmetric so duplicates at one spot are invisible.
 export function poleModel() {
   const b = new GB();
   const wood = lin(0x7a5a3c);
-  b.cyl(0, 0, 0.022, 0.016, -0.2, 0.62, 5, wood, 0);
-  b.box(-0.12, 0.54, -0.012, 0.12, 0.565, 0.012, wood, 0); // crossarm
-  for (const x of [-0.09, 0.09]) b.cyl(x, 0, 0.008, 0.008, 0.565, 0.59, 4, lin(0x6a8e9a), 0);
+  b.cyl(0, 0, 0.017, 0.012, -0.2, 0.54, 5, wood, 0);
+  b.box(-0.016, 0.455, -0.016, 0.016, 0.475, 0.016, lin(0x4a4a48), 0); // strand clamp
+  return b;
+}
+
+// Power company pole (origin at the foot, crossarm along local x): conductors attach at
+// (±0.11, 0.722) on the crossarm and (0, 0.79) on the top pin (see POWER_ATTACH).
+export const POWER_ATTACH = [[-0.11, 0.722], [0.11, 0.722], [0, 0.79]];
+export function powerPoleModel(xfmr = false) {
+  // kept lean (~40 triangles): there is one on every powered street tile
+  const b = new GB();
+  const wood = lin(0x6c5034), arm = lin(0x7b5c3c), ins = lin(0x9fb3ad);
+  b.cyl(0, 0, 0.021, 0.015, -0.2, 0.77, 5, wood, 0, false);
+  b.box(-0.13, 0.69, -0.011, 0.13, 0.71, 0.011, arm, 0); // crossarm
+  for (const x of [-0.11, 0.11]) b.cyl(x, 0, 0.008, 0.006, 0.71, 0.726, 3, ins, 0, false);
+  b.cyl(0, 0, 0.008, 0.005, 0.77, 0.795, 3, ins, 0, false); // top pin
+  if (xfmr) {
+    const can = lin(0x9aa0a4);
+    b.cyl(0, 0.04, 0.032, 0.032, 0.52, 0.63, 6, can, 0, true, lin(0x868c90));
+  }
+  return b;
+}
+
+// Pad-mount transformer (underground-power subdivisions), on a little concrete pad.
+export function padMountModel() {
+  const b = new GB();
+  b.flat(-0.065, -0.05, 0.065, 0.05, 0.008, K.concrete);
+  b.box(-0.05, 0, -0.038, 0.05, 0.075, 0.038, lin(0x4e6b4c), 0, lin(0x45603f), 0);
+  b.quad([-0.035, 0.012, 0.039], [0.035, 0.012, 0.039], [0.035, 0.06, 0.039], [-0.035, 0.06, 0.039], lin(0x3f573d), 0, [0, 0, 1]);
+  return b;
+}
+
+// Handhole / splice box lid flush with the sidewalk (underground street cable).
+export function handholeModel() {
+  const b = new GB();
+  b.box(-0.03, -0.01, -0.022, 0.03, 0.012, 0.022, lin(0x5f615e), 0, lin(0x6c6e6a), 0);
+  return b;
+}
+
+// Telephone pedestal (underground drop): small beige-green post with a domed top.
+export function pedestalModel() {
+  const b = new GB();
+  const c = lin(0x8a9468);
+  b.box(-0.014, 0, -0.014, 0.014, 0.06, 0.014, c, 0);
+  b.pyramid(0, 0, 0.014, 0.014, 0.06, 0.014, lin(0x7a8458), 0);
+  return b;
+}
+
+// Survey stake with a flag (planned street cable). White: tinted per instance.
+export function stakeModel() {
+  const b = new GB();
+  const w = lin(0xffffff);
+  b.box(-0.006, 0, -0.006, 0.006, 0.16, 0.006, lin(0xd8c8a8), 0);
+  b.tri([0.006, 0.16, 0], [0.006, 0.115, 0], [0.065, 0.14, 0], w, 0, [0, 0, 1]);
+  b.tri([0.006, 0.16, 0], [0.065, 0.14, 0], [0.006, 0.115, 0], w, 0, [0, 0, -1]);
+  return b;
+}
+
+// Floating marker over a home that waits for a drop (white: tinted per instance).
+export function dropMarkerModel() {
+  const b = new GB();
+  const w = lin(0xffffff);
+  const s = 0.05, h = 0.07;
+  b.pyramid(0, 0, s, s, h, -h, w, 0); // point down
+  b.pyramid(0, 0, s, s, h, h * 0.6, w, 0);
   return b;
 }
 
