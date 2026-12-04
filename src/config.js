@@ -221,7 +221,17 @@ export const REGULATION = {
   ftthExemptYear: 2003.5,
   fttnSharingDecisionYear: 2005.5,
   usfBidStart: 1998,
+  // USF broadband speed (Mbit/s) a bid promises; a bid is held to the target in force when it was won
+  usfSpeed: [[1998, 4], [2012, 10], [2018, 25]],
+  // audits after a bid's deadline: a yearly roll within the window; always audited once before the window
+  // closes; a failed audit is re-checked once more; then the bid retires (subsidy continues, audits stop)
+  usfAudit: { chance: 0.4, windowYears: 4, maxAudits: 2, failShare: 0.1, clawbackMonths: 24 },
 };
+export function usfSpeedAt(year) {
+  let v = REGULATION.usfSpeed[0][1];
+  for (const [y, s] of REGULATION.usfSpeed) if (year >= y) v = s;
+  return v;
+}
 
 // ---------- Costs ----------
 export const COSTS = {
