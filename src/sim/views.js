@@ -298,8 +298,10 @@ export function buildMenu(S) {
     add('Build', k, c.label, 'place', { action: 'buildCabinet', args: { kind: k }, cost: c.cost, foot: 1, unlocked: y >= yr, why: y >= yr ? '' : `Available ${Math.floor(yr)}`, desc: c.desc, rectSize: c.maxRect });
   }
   add('Cable', 'wire', 'Wire Homes', 'wire', { action: 'wire', desc: 'Click a home, or drag along a street, and a line crew strings cable from your network along the poles and drops a wire to each home. Homes on a street that already has your cable only need the drop.' });
+  add('Cable', 'route', 'Route Cable', 'route', { action: 'wireRoute', desc: 'Draw the street cable yourself: click your cable, a CO or a cabinet, then click or drag along the streets. Shows the new cable, the cost and every home\'s loop length to the switch before you build (Enter).' });
   add('Cable', 'link', 'Run Cable', 'link', { action: 'buildLink', desc: 'Click a site, click waypoints (45°/90° runs), then click the CO or hub it should connect to. Click a cell site first to sell it backhaul.' });
-  add('Cable', 'rect', 'Serving Area', 'rect', { action: 'setRect', desc: 'Select a CO or cabinet, then drag a rectangle to set the block it serves.' });
+  add('Cable', 'tract', 'Service Area', 'tract', { action: 'addTract', desc: 'Select a CO or cabinet, then click blocks of homes (tracts) to add them to its service area. Shows the homes and the worst loop against its reach; click a tract it already serves to drop it.' });
+  add('Cable', 'rect', 'Area Rectangle', 'rect', { action: 'setRect', desc: 'Select a CO or cabinet, then drag a rectangle to set the block it serves.' });
   add('Brush', 'b_fttp', 'Paint FTTP', 'brush', { action: 'brush', args: { order: 'fttp' }, unlocked: y >= 2001, why: 'Available 2001', desc: 'You paint, the crews build: fiber hubs and fiber to every premises in the area.' });
   add('Brush', 'b_fttn', 'Paint FTTN', 'brush', { action: 'brush', args: { order: 'fttn' }, unlocked: y >= CABINETS.fttn.year, why: 'Available 2006', desc: CABINETS.fttn.desc });
   add('Brush', 'b_dlc', 'Paint DLC', 'brush', { action: 'brush', args: { order: 'dlc' }, desc: CABINETS.dlc.desc });

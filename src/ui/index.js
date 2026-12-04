@@ -11,6 +11,7 @@ import { createMinimap } from './minimap.js';
 import { createTitle } from './title.js';
 import { createTutorial } from './tutorial.js';
 import { createGod } from './god.js';
+import { createCrewList } from './crews.js';
 
 const SAVE_KEY = 'partyline.save';
 
@@ -55,9 +56,14 @@ export function createUI(root, sim, renderer) {
     if (zoomMin) { const v = R('getView'); z = v && Number.isFinite(v.zoom) ? Math.max(v.zoom, zoomMin) : zoomMin; }
     R('focus', x, y, z);
   };
+  // {type: 'crew', id: slot} opens the crew card; the renderer draws that truck's route meanwhile
   ui.select = (s) => {
+    const wasCrew = ui.selection && ui.selection.type === 'crew';
     ui.selection = s || null;
-    R('setSelection', ui.selection);
+    const crew = !!ui.selection && ui.selection.type === 'crew';
+    R('setSelection', crew ? null : ui.selection);
+    if (crew) R('setCrewFocus', ui.selection.id);
+    else if (wasCrew) R('setCrewFocus', null);
     inspector.open(ui.selection);
   };
   ui.refreshInspector = () => inspector.refresh(true);
@@ -166,6 +172,7 @@ export function createUI(root, sim, renderer) {
   const minimap = createMinimap(ui);
   const tutorial = createTutorial(ui); ui.tutorial = tutorial;
   const god = createGod(ui); ui.god = god;
+  const crewList = createCrewList(ui); ui.crewList = crewList;
   ui.replayTutorial = () => {
     if (title.open || sim.state.over) return;
     if (hints) { hints.remove(); hints = null; }
@@ -247,8 +254,9 @@ export function createUI(root, sim, renderer) {
     if (hints) hints.remove();
     const co = sim.state.nodes.find(n => n.type === 'co');
     const steps = [
-      ['Universal service', 'Your Main Street CO serves the rectangle shown — homes outside it are waiting for service. Select the CO and use Resize serving area (or the Serving Area tool).'],
+      ['Universal service', 'Your Main Street CO serves the rectangle shown — homes outside it are waiting for service. Select the CO and use Extend service area (the Service Area tool) to add blocks of homes.'],
       ['Wiring', 'New homes need a drop wire before they get dial tone: Wire Homes (L), click a home or drag along a street. Or set the Rules panel to wire them automatically (+30%).'],
+      ['Route Cable', 'Want to pick the streets yourself? Route Cable (K): click your cable, then click along the streets. It shows the cost and every home\'s loop length before you press Enter.'],
       ['Busy Hour', 'Watch the Busy Hour: evenings for homes, mid-morning for offices.'],
       ['Ports', 'Add line ports before they run out — waiting customers complain.'],
       ['Long loops', 'Long loops get noisy. Cabinets (a Digital Loop Carrier) fix that.'],
@@ -270,6 +278,7 @@ export function createUI(root, sim, renderer) {
     ui.autoPaused = false;
     alerts.reset();
     panels.close(); ui.panelId = null;
+    crewList.close();
     tools.reset();
     ui.select(null);
     tools.refreshMenu();
@@ -362,6 +371,7 @@ export function createUI(root, sim, renderer) {
       tooltip.hide();
       if (modal) closeModal();
       else if (alerts.open) { /* a decision is required */ }
+      else if (crewList.open) crewList.close();
       else if (tools.cancel()) { /* cancelled gesture/tool */ }
       else if (panels.id) ui.togglePanel(panels.id);
       else if (god.open) god.close();
@@ -371,12 +381,14 @@ export function createUI(root, sim, renderer) {
       return;
     }
     if (modal || alerts.open) return;
+    if ((k === 'Enter' || k === 'Backspace') && tools.key(k)) { e.preventDefault(); return; }
     if (k === ' ') { e.preventDefault(); if (document.activeElement && document.activeElement.tagName === 'BUTTON') document.activeElement.blur(); ui.setSpeed(0); return; }
     const lk = k.toLowerCase();
     const sp = speedSteps().find(s => s.key.toLowerCase() === lk);
     if (sp) ui.setSpeed(sp.v);
     else if (lk === 'i') tools.setTool('inspect');
     else if (lk === 'l') tools.setTool('wire');
+    else if (lk === 'k') tools.setTool('route');
     else if (lk === 'g') ui.togglePanel('glossary');
     else if (lk === 'h' || k === '?') ui.togglePanel('help');
     else { const L = LAYERS.find(L => L.key === k); if (L) setLayer(layerId === L.id && L.id !== 'none' ? 'none' : L.id); }
@@ -403,6 +415,7 @@ export function createUI(root, sim, renderer) {
       if (tMenu > 2) { tMenu = 0; tools.refreshMenu(); }
       if (tPoke > 0.2) { tPoke = 0; tools.poke(); }
       tools.frame();
+      crewList.frame(dt);
       alerts.frame();
       tutorial.frame();
       inspector.frame(dt);

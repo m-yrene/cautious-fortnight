@@ -279,6 +279,13 @@ scripted engineer as `tools/bot.mjs`) to build on the way, otherwise alerts take
 **UI additions**: `src/ui/tutorial.js` (coach card; progress in `G.flags.tutorial`: an object while running,
 then `'done'` or `'skipped'`), `src/ui/god.js` (god panel, fast-forward overlay), `ui.startNew(seed, mode, {god, tutorial})`,
 `ui.replayTutorial()`, `ui.god.toggle()`. Wire tool = build-menu item `wire` (hotkey L).
+Route Cable = build-menu item `route` (tool `'route'`, hotkey K): waypoints → `estimate/act('wireRoute', {route})`,
+readout card + loop labels in `src/ui/toolcards.js`; Enter / double-click builds, Backspace undoes, Esc clears.
+Service Area = item `tract` (tool `'tract'`): hover `sim.tractAt` + `estimate('addTract')`, click adds/removes,
+`ok:false` options open the chooser card (`cabinetHand` switches to the cabinet place tool limited to the tract).
+Crew card: `ui.select({type: 'crew', id: slot})` (inspector renders `sim.workView().crews`, `src/ui/crews.js`;
+calls `renderer.setCrewFocus(slot|null)` and picks trucks with `renderer.pickCrew` / `pick().crew` when present);
+the HUD Crews cell opens the crew list (`ui.crewList`).
 
 **Renderer additions**: `renderer.setPreview({ wire: { tiles, homes }, ok, label })` (wire-tool preview), `src/render/poles.js` (power poles/lines, street cable, drops, planned routes),
 `src/render/crews.js` (crew trucks + progress bars), `r.worldToScreen(x, y, z) → {x, y} | null`, `r.groundH(x, z)`.

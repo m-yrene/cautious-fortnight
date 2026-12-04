@@ -120,6 +120,9 @@ const P = {
   truck: '<path d="M2 7h11v9H2zM13 10h4.5l3.5 3.5V16h-8"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   check: '<path d="M4.5 12.5l5 5L20 7"/>',
+  route: '<circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h5v-7h5V7"/><path d="M12 15.5h.01M17 9.5h.01" stroke-width="3"/>',
+  tract: '<path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3z"/><path d="M14 15h7v6h-7z" stroke-dasharray="2.5 2"/><path d="M17.5 16.5v3M16 18h3"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1.2"/><circle cx="4" cy="12" r="1.2"/><circle cx="4" cy="18" r="1.2"/>',
 };
 export function icon(name, cls = '') {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

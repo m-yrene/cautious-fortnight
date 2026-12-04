@@ -131,6 +131,8 @@ export function installShell(api) {
     if (titleOpen()) { if (id === 'help') [...document.querySelectorAll('.pl-ui .title button')].find(b => /how to play/i.test(b.textContent))?.click(); return; }
     if (U.panelId !== id) U.togglePanel(id);
   };
+  // the standard toolbar's tools (same call as its buttons and hotkeys)
+  const useTool = id => () => { setHidden(false); if (!titleOpen() && U.tools) U.tools.setTool(id, true); };
   const firstCO = () => sim.state && sim.state.nodes.find(n => n.type === 'co' && !n.constructing);
   // one entry per speed in config SPEEDS (a 4th speed appears on its own)
   const speedName = (i, n) => i === 0 ? 'Normal' : i === n - 1 ? 'Fastest' : i === 1 ? 'Fast' : 'Faster';
@@ -151,7 +153,8 @@ export function installShell(api) {
         item('Low Graphics Quality', () => setting('quality', s.quality === 'low' ? 'high' : 'low'), { checked: s.quality === 'low' }), '-',
         item('Reset Camera', () => renderer.resetCamera?.(), { acc: 'Home' })];
     },
-    network: () => [item('Company…', panel('company')), item('Network Rules…', panel('rules')), item('Reports…', panel('reports')), item('Finance…', panel('finance')), '-', item('Settings…', panel('settings'))].map(i => ({ ...i, disabled: !gameLive() })),
+    network: () => [item('Route Cable', useTool('route'), { acc: 'K' }), item('Service Area by Tract', useTool('tract')), item('Crews…', () => { setHidden(false); const c = document.querySelector('.hud-crews'); if (U.crewList && c) U.crewList.toggle(c); }), '-',
+      item('Company…', panel('company')), item('Network Rules…', panel('rules')), item('Reports…', panel('reports')), item('Finance…', panel('finance')), '-', item('Settings…', panel('settings'))].map(i => i === '-' ? i : ({ ...i, disabled: !gameLive() })),
     help: () => [item('How to Play', panel('help'), { acc: 'H' }), item('Tutorial', () => { setHidden(false); U.replayTutorial && U.replayTutorial(); }, { disabled: !gameLive() || !U.replayTutorial }), item('Glossary', panel('glossary'), { acc: 'G' }), '-', item('About Party Line', about)],
     start: () => [item('New Game…', newGame, { ic: '--i-app' }), item('Save Game', () => U.saveGame(true), { ic: '--i-rep32', disabled: !gameLive() }), '-',
       item('Company', panel('company'), { disabled: !gameLive() }), item('Line Reports', panel('reports'), { ic: '--i-rep32', disabled: !gameLive() }), item('Finance', panel('finance'), { disabled: !gameLive() }), '-',

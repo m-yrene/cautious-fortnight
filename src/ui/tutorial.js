@@ -139,6 +139,9 @@ export function createTutorial(ui) {
       setText(title, 'Wire a whole street');
       text.replaceChildren('With ', h('b', { text: 'Wire Homes' }), ' selected, press on a street and ', h('b', { text: 'drag along it' }), ': every unwired home beside the street gets a drop, in one job. Release to order it; Esc cancels.');
       btns.append(btn('Skip this step', () => go('choice')), skipBtn());
+      // optional: the hand-routing tool (it also counts for this step: it is a wiring job too)
+      extra.append(h('p.coach-tip', icon('route'), h('span', 'Tip: to pick the streets yourself, use ', h('b', { text: 'Route Cable' }), ' (', h('kbd', { text: 'K' }), '): click your cable, then click along the streets. It shows the cost and each home\'s loop length to the switch before you press ', h('kbd', { text: 'Enter' }), '.')));
+      extra.hidden = false;
       const t = sim.tutorialTarget();
       if (t) lookAt(t.x, t.y);
       if (!ui.tools || !ui.tools.tool || ui.tools.tool.id !== 'wire') setGlow('wire');
@@ -163,7 +166,7 @@ export function createTutorial(ui) {
   // ---------- events ----------
   // only the player's own actions count: a god-mode fast-forward's autopilot also acts through sim.act
   sim.on('acted', ({ name, args, r }) => {
-    if (!T || ui.busy || name !== 'wire' || !r || !r.ok) return;
+    if (!T || ui.busy || (name !== 'wire' && name !== 'wireRoute') || !r || !r.ok) return;
     if (T.step === 'intro' || T.step === 'tool' || T.step === 'click') {
       // accept any wiring job; follow the home we pointed at if it is in it
       const homes = (sim.state.projects.find(p => p.id === r.id) || {}).homes || (args.ids || []);
