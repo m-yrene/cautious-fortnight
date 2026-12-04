@@ -314,12 +314,15 @@ export function rulesView(S) {
   return RULE_DEFS.map(r => ({ key: r.key, label: r.label, options: r.options, value: G.rules[r.key], unlocked: y >= r.unlock, unlockYear: r.unlock, tip: r.tip }));
 }
 
+// crews with a job (driving to it or on site): the same count as sim.workView().busy and the HUD
+const crewBusy = (G, kind) => (G.crewSlots || []).filter(c => c.kind === kind && (kind === 'line' ? c.projectId != null : c.targetId != null)).length;
+
 export function companyView(S) {
   const G = S.state, y = G.time.year;
   const lm = G.fin.lastMonth || { rev: {}, cost: {}, R: 0, C: 0 };
   const sections = [];
   sections.push({
-    title: 'Crews', rows: [['Line crews', `${G.crews.line} (${Math.min(G.crews.line, G.projects.length)} busy)`, ''], ['Repair crews (on call)', String(G.crews.repair), ''], ['Projects queued', String(G.projects.length), G.projects.length > G.crews.line * 2 ? 'warn' : ''], ['Wiring jobs', String(G.projects.filter(p => p.kind === 'wire').length)], ['Homes waiting for a drop', String(G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.want > 0).length)]],
+    title: 'Crews', rows: [['Line crews', `${G.crews.line} (${crewBusy(G, 'line')} busy)`, ''], ['Repair crews (on call)', `${G.crews.repair} (${crewBusy(G, 'repair')} out on repairs)`, ''], ['Projects queued', String(G.projects.length), G.projects.length > G.crews.line * 2 ? 'warn' : ''], ['Wiring jobs', String(G.projects.filter(p => p.kind === 'wire').length)], ['Homes waiting for a drop', String(G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.want > 0).length)]],
     actions: [act(S, '+1 line crew', 'crews', { kind: 'line', delta: 1 }), act(S, '−1 line crew', 'crews', { kind: 'line', delta: -1 }), act(S, '+1 repair crew', 'crews', { kind: 'repair', delta: 1 }), act(S, '−1 repair crew', 'crews', { kind: 'repair', delta: -1 })],
     note: 'Line crews build projects and connect customers. Repair crews fix outages; more of them means shorter outages.',
   });

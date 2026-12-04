@@ -64,7 +64,7 @@ export function repairs(S, dy) {
   for (const it of items) {
     if (capacity <= 0) break;
     it.dmgMax = Math.max(it.dmgMax || 0, it.dmg);
-    const d = Math.min(it.dmg, capacity);
+    const d = Math.min(it.dmg, capacity, S.repairCap ? S.repairCap(it, dy) : Infinity); // only where a repair crew is on site
     it.dmg -= d; capacity -= d;
     if (it.dmg <= 1e-6) { it.dmg = 0; it.dmgCause = ''; it.dmgMax = 0; changed = true; }
   }
@@ -434,6 +434,7 @@ function spawnTower(S) {
 export function removeLink(S, id) {
   const G = S.state;
   G.links = G.links.filter(l => l.id !== id);
+  if (S.cancelProjectsFor) S.cancelProjectsFor({ linkId: id }); // its cable/upgrade jobs go with it
   for (const n of G.nodes) { if (n.link === id) { n.link = null; } if (n.backhaul === id) n.backhaul = null; }
   S.reindex(); G._rev.network++;
 }

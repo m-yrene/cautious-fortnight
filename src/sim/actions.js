@@ -3,7 +3,7 @@
 import {
   CO_COST, CO_BUILD_YEARS, CO_DEFAULT_RECT, CO_MAX_RECT, CABINETS, SWITCHES, SWITCH_ORDER, PORT_SHELF, POWER_TIERS, LINK_TIERS,
   LINK_TIER_ORDER, CABLE_COST, COSTS, CONNECT_COST, PON, PON_ORDER, ACCESS, CREWS, RULE_DEFS, TERRAIN, ROAD, TILE_KFT, curveAt, GLOSSARY,
-  DIST, TOWER_FIBER_YEAR, START_YEAR, END_YEAR,
+  DIST, TOWER_FIBER_YEAR, START_YEAR, END_YEAR, BUILD_TIME_SCALE,
 } from '../config.js';
 import { planWire, fiberPass, serviceTile, straightTiles, nodeAccess, tieIn } from './plant.js';
 import { clampRect, inRect, rectArea, fmtMoney, snapPath, clamp, rectIntersects } from './util.js';
@@ -19,13 +19,16 @@ export function bestTrunk(y) { return y >= 2012 ? 'ge100' : y >= 2003 ? 'ge10' :
 export function adslYear(G) { return G.rd.dsl ? ACCESS.adsl.rdYear : ACCESS.adsl.year; }
 
 // ---------- money ----------
-function affordable(S, cost) {
+export function affordable(S, cost) {
   const G = S.state;
   if (G.mode === 'sandbox') return true;
   if (G.bond) return cost <= (G.bond.capex || 0) + Math.max(0, G.fin.cash - 200000) * 0.25;
   const room = creditLimitOf(G) - G.fin.debt;
   return G.fin.cash + room >= cost;
 }
+// Pay for something. Callers check affordable() first; if cash runs out the treasurer draws on the credit line,
+// but never past the limit: beyond it the bill stays unpaid (cash negative) and the month-end treasurer deals with
+// it (a draw if room opens up, else the bondholders). Only network capex counts toward a consent decree.
 export function spend(S, cost, area, capex = true) {
   const G = S.state;
   if (cost <= 0) return;
@@ -34,12 +37,15 @@ export function spend(S, cost, area, capex = true) {
   G.fin.cash -= cost;
   if (G.fin.cash < 0 && G.bond) { G.bond.owed += -G.fin.cash; G.fin.cash = 0; }
   if (G.fin.cash < 0) {
-    const need = -G.fin.cash + 25000;
-    G.fin.debt += need; G.fin.cash += need;
-    S.news(`Drew ${fmtMoney(need)} on the credit line to pay contractors.`, 'finance');
+    const room = Math.max(0, creditLimitOf(G) - G.fin.debt);
+    const need = Math.min(-G.fin.cash + 25000, room);
+    if (need > 0) { G.fin.debt += need; G.fin.cash += need; S.news(`Drew ${fmtMoney(need)} on the credit line to pay contractors.`, 'finance'); }
+    if (G.fin.cash < 0) S.news(`The credit line is maxed out: ${fmtMoney(-G.fin.cash)} owed to contractors until money comes in.`, 'warn');
   }
-  if (capex) { G._monthCapex = (G._monthCapex || 0) + cost; G.fin.rateBase += cost; }
-  if (G.reg.decree) G.reg.decree.spent += cost;
+  if (capex) {
+    G._monthCapex = (G._monthCapex || 0) + cost; G.fin.rateBase += cost;
+    if (G.reg.decree) G.reg.decree.spent += cost;
+  }
 }
 function charge(S, cost, dry) {
   if (!affordable(S, cost)) return no(S.state.bond ? `The bondholders won't release ${fmtMoney(cost)} yet.` : `Not enough cash or credit (${fmtMoney(cost)}).`, cost);
@@ -47,13 +53,34 @@ function charge(S, cost, dry) {
 }
 
 // ---------- projects ----------
+// p.dur is given at the old pace (a year = 180 s at 1x); BUILD_TIME_SCALE keeps the real-time duration.
 export function addProject(S, p) {
   const G = S.state;
   const proj = { id: G.nextId++, progress: 0, started: G.time.year, ...p };
+  proj.dur = (proj.dur || 0.02) * BUILD_TIME_SCALE;
   if (!proj.apply) proj.apply = { t: 'none' };
   G.projects.push(proj);
   G._rev.work = (G._rev.work || 0) + 1;
   return proj;
+}
+
+// Drop queued or running jobs that would work on a link or node that is gone or replaced (a removed or
+// re-parented link, a demolished site). Crews on them are released by the crew step (work.js).
+export function cancelProjectsFor(S, { linkId, nodeId }) {
+  const G = S.state;
+  const id = linkId != null ? linkId : nodeId;
+  if (id == null) return 0;
+  const before = G.projects.length;
+  G.projects = G.projects.filter(p => {
+    const a = p.apply || {};
+    if (a.id === id) return false;
+    if (nodeId != null && a.t === 'batt' && a.ids) { a.ids = a.ids.filter(x => x !== nodeId); if (!a.ids.length) return false; }
+    if (nodeId != null && a.nodes) a.nodes = a.nodes.filter(x => x !== nodeId);
+    return true;
+  });
+  const n = before - G.projects.length;
+  if (n) G._rev.work = (G._rev.work || 0) + 1;
+  return n;
 }
 
 const resetPeaks = o => { if (o && o._load) { o._load.peakBlock = 0; o._load.peakUtil = 0; o._load.peakData = 0; o._load.peakVoice = 0; } };
@@ -90,20 +117,31 @@ export function applyProject(S, p) {
   refreshOutages(S);
 }
 
-// Projects run in queue order, one per line crew; a project waits until the projects it is `after` are done.
-export function workingProjects(S) {
+// Free line crews (G.crewSlots, see work.js) take projects in queue order; a project waits until the projects
+// it is `after` are done. Jobs the auto-wiring rule ordered only get crews nothing more urgent needs.
+export function readyQueue(S, taken) {
   const G = S.state;
-  const crews = Math.max(1, G.crews.line);
   const ids = new Set(G.projects.map(p => p.id));
   const out = [];
-  // jobs the auto-wiring rule ordered only get crews nothing more urgent needs (they run in the gaps)
   for (const pass of [0, 1]) for (const p of G.projects) {
-    if (out.length >= crews) break;
+    if (taken && taken.has(p.id)) continue;
     if ((pass === 0) === !!(p.kind === 'wire' && p.auto)) continue;
     if (p.after && p.after.some(id => ids.has(id))) continue;
     out.push(p);
   }
   return out;
+}
+// Projects with their crew on site (driving there doesn't count): only these make progress.
+export function workingProjects(S) {
+  const on = new Set();
+  for (const c of S.state.crewSlots || []) if (c.kind === 'line' && c.state === 'work' && c.projectId != null) on.add(c.projectId);
+  return on.size ? S.state.projects.filter(p => on.has(p.id)) : [];
+}
+// Ids of projects a crew has taken (driving to it or on site).
+export function assignedProjects(S) {
+  const on = new Set();
+  for (const c of S.state.crewSlots || []) if (c.kind === 'line' && c.projectId != null) on.add(c.projectId);
+  return on;
 }
 
 export function progressProjects(S, dy) {
@@ -114,7 +152,7 @@ export function progressProjects(S, dy) {
   const instant = G.god && G.godOpts && G.godOpts.instant;
   const done = [];
   for (const p of active) {
-    p.progress = instant ? 1 : p.progress + dy / Math.max(0.002, p.dur) * speed;
+    p.progress = instant ? 1 : p.progress + dy / Math.max(0.002 * BUILD_TIME_SCALE, p.dur) * speed;
     const tgt = p.apply.t === 'node' ? S.nodeById.get(p.apply.id) : p.apply.t === 'link' ? S.linkById.get(p.apply.id) : null;
     if (tgt) tgt.progress = Math.min(1, p.progress);
     if (p.kind === 'wire') wireSteps(S, p);
@@ -162,10 +200,43 @@ function connectNow(S, b) {
   if (b.fiber) { b.lines = want; b.waiting = 0; return; }
   const co = n.type === 'co' ? n : coOf(S, n);
   if (!co) return;
+  if (co._portLines == null) countPorts(S); // transient: recount after a load
   const used = (co._portLines || 0) + (co._newLines || 0); // ports counted at the last month-end, plus since
   const add = Math.max(0, Math.min(want - b.lines, co.ports - used));
   co._newLines = (co._newLines || 0) + add;
   b.lines += add; b.waiting = Math.max(0, want - b.lines); if (!b.waiting) b.waitMo = 0;
+}
+
+// Copper lines on each CO's switch ports and each cabinet (normally counted at month-end by monthly()).
+export function countPorts(S) {
+  const G = S.state;
+  for (const n of G.nodes) { if (n.type === 'co') { n._portLines = 0; n._newLines = 0; } if (n.type === 'cab') n._lineUse = 0; }
+  for (const b of G.buildings) {
+    if (!b.node || !b.lines || b.fiber) continue;
+    const n = S.nodeById.get(b.node); if (!n) continue;
+    const co = n.type === 'co' ? n : coOf(S, n);
+    if (co) co._portLines += b.lines;
+    if (n.type === 'cab') n._lineUse += b.lines;
+  }
+}
+
+// Auto-routed cable path (A* over the map), cached so estimate() and act() price the same path cheaply.
+function routeFor(S, from, to) {
+  const G = S.state;
+  const key = from[0] + ',' + from[1] + '>' + to[0] + ',' + to[1] + '@' + G._rev.buildings + ':' + G.buildings.length + ':' + G.nodes.length;
+  const C = S._routeCache || (S._routeCache = new Map());
+  let r = C.get(key);
+  if (!r) { r = autoRoute(S, from, to); if (C.size > 64) C.clear(); C.set(key, r); }
+  return r.map(p => p.slice());
+}
+// A requested serving rect, clamped to the map, the unlocked area and the cabinet's max size.
+function fitRect(S, rect, max) {
+  const U = S.state.unlocked;
+  let r = clampRect(rect, S.map.W, S.map.H);
+  r = { x0: Math.max(r.x0, U.x0), y0: Math.max(r.y0, U.y0), x1: Math.min(r.x1, U.x1), y1: Math.min(r.y1, U.y1) };
+  if (r.x1 - r.x0 + 1 > max) r.x1 = r.x0 + max - 1;
+  if (r.y1 - r.y0 + 1 > max) r.y1 = r.y0 + max - 1;
+  return r;
 }
 
 // ---------- validity helpers ----------
@@ -227,7 +298,7 @@ export const ACTIONS = {
     const sw = bestSwitch(yr), ports = 600;
     const tier = bestTrunk(yr);
     const [px, py] = nodeCenter(parent);
-    const path = dry ? [[x, y], [px, py]] : autoRoute(S, [x, y], [Math.round(px), Math.round(py)]);
+    const path = routeFor(S, [x, y], [Math.round(px), Math.round(py)]);
     const len = linkLenKft(path);
     const ug = G.rules.buildStyle === 'underground';
     const units = tier === 't1' ? 8 : 1;
@@ -248,7 +319,7 @@ export const ACTIONS = {
     return ok(cost, `${name} under construction`, { id: co.id });
   },
 
-  buildCabinet(S, { kind, x, y }, dry) {
+  buildCabinet(S, { kind, x, y, rect: wantRect }, dry) {
     const G = S.state, yr = G.time.year, def = CABINETS[kind];
     if (!def) return no('Unknown cabinet');
     const avail = kind === 'fdh' ? 2001 : def.year;
@@ -256,7 +327,8 @@ export const ACTIONS = {
     const e0 = tileFree(S, x, y, true); if (e0) return no(e0);
     const parent = nearestNode(S, x, y, ['co'], n => isLive(n));
     if (!parent) return no('Needs a working Central Office to connect to');
-    const rect = defaultRect(S, x, y, def.maxRect);
+    // the brush hands each cabinet the chunk it paints; otherwise a default square around the site
+    const rect = wantRect ? fitRect(S, wantRect, def.maxRect) : defaultRect(S, x, y, def.maxRect);
     const units = unitsInRect(S, rect);
     let tier, nUnits, medium;
     if (kind === 'sai') { tier = 'pairs'; nUnits = clamp(Math.ceil(units * 1.3 / 100) + 1, 2, 24); }
@@ -265,7 +337,7 @@ export const ACTIONS = {
     else { tier = yr >= 2003 ? 'ge10' : 'oc12'; nUnits = 1; }
     medium = LINK_TIERS[tier].medium;
     const [px, py] = nodeCenter(parent);
-    const path = dry ? [[x, y], [Math.round(px), y], [Math.round(px), Math.round(py)]] : autoRoute(S, [x, y], [Math.round(px), Math.round(py)]);
+    const path = routeFor(S, [x, y], [Math.round(px), Math.round(py)]);
     const len = linkLenKft(path);
     const ug = G.rules.buildStyle === 'underground';
     let cost = def.cost + cableCost(S, len, medium, ug) + LINK_TIERS[tier].unitCost * nUnits;
@@ -287,6 +359,7 @@ export const ACTIONS = {
     if (kind === 'fdh') {
       if (!parent.olt) parent.olt = { tech: cab.ponTech, ports: 0 };
       parent.olt.ports += oltPorts;
+      cab.oltPorts = oltPorts; // handed back to the CO if the hub is demolished
     }
     const l = newLinkRecord(S, cab, parent, path, tier, nUnits, ug);
     cab.link = l.id;
@@ -335,7 +408,7 @@ export const ACTIONS = {
     const [ax, ay] = nodeCenter(A), [bx, by] = nodeCenter(B);
     let pts;
     if (path && path.length >= 2) pts = snapPath([[Math.round(ax), Math.round(ay)], ...path.slice(1, -1), [Math.round(bx), Math.round(by)]]);
-    else pts = dry ? [[Math.round(ax), Math.round(ay)], [Math.round(bx), Math.round(by)]] : autoRoute(S, [Math.round(ax), Math.round(ay)], [Math.round(bx), Math.round(by)]);
+    else pts = routeFor(S, [Math.round(ax), Math.round(ay)], [Math.round(bx), Math.round(by)]);
     const yr = G.time.year;
     let t = tier;
     if (!t) {
@@ -401,7 +474,7 @@ export const ACTIONS = {
     if (!r.ok) return r;
     const e = charge(S, r.cost, dry); if (e) return e;
     if (dry) return r;
-    spend(S, r.cost, null, what !== 'coilsOff');
+    spend(S, r.cost, null, !(what === 'coils' && r.arg === false)); // pulling coils is maintenance, not plant
     if (r.instant) { applyNodeUpgrade(S, n, what, r.arg ?? arg); G._rev.network++; assignServing(S); refreshOutages(S); }
     else addProject(S, { label: r.label || `${n.name}: ${what}`, dur: r.dur || 0.03, apply: { t: 'upNode', id, what, arg: r.arg ?? arg }, x: n.x, y: n.y });
     return ok(r.cost, r.instant ? 'Done' : 'Scheduled');
@@ -474,12 +547,11 @@ export const ACTIONS = {
       }
       if (!plan.length) return no('Nothing to build here (already covered or no buildings)');
       let cost = 0;
-      for (const p of plan) { const est = ACTIONS.buildCabinet(S, { kind, x: p.site[0], y: p.site[1] }, true); if (!est.ok) return est; cost += est.cost; }
+      for (const p of plan) { const est = ACTIONS.buildCabinet(S, { kind, x: p.site[0], y: p.site[1], rect: p.cr }, true); if (!est.ok) return est; cost += est.cost; }
       const e = charge(S, cost, dry); if (e) return e;
       if (dry) return ok(cost, `${plan.length} × ${def.label}`);
       for (const p of plan) {
-        const res = ACTIONS.buildCabinet(S, { kind, x: p.site[0], y: p.site[1] }, false);
-        if (res.ok) { const c = S.nodeById.get(res.id); c.rect = p.cr; }
+        ACTIONS.buildCabinet(S, { kind, x: p.site[0], y: p.site[1], rect: p.cr }, false);
       }
       assignServing(S); G._rev.network++;
       return ok(cost, `Crews are building ${plan.length} ${def.short} cabinets`);
@@ -505,7 +577,9 @@ export const ACTIONS = {
     if (dry) return ok(0, `Remove ${n.name}`);
     if (n.link) removeLink(S, n.link);
     G.nodes = G.nodes.filter(x => x.id !== id);
-    G.projects = G.projects.filter(p => p.apply.id !== id);
+    cancelProjectsFor(S, { nodeId: id });
+    // a fiber hub hands its OLT ports back to the CO
+    if (n.type === 'cab' && n.kind === 'fdh') { const co = S.nodeById.get(n.parent); if (co && co.olt) co.olt.ports = Math.max(0, co.olt.ports - (n.oltPorts ?? Math.max(1, Math.ceil(unitsInRect(S, n.rect) * 0.6 / 32)))); }
     S.reindex(); assignServing(S); refreshOutages(S); G._rev.network++;
     return ok(0, `${n.name} removed`);
   },
@@ -517,7 +591,8 @@ export const ACTIONS = {
     const v = clamp(G.crews[k] + delta, k === 'line' ? 1 : 0, max);
     if (v === G.crews[k]) return no('No change');
     if (delta > 0 && G.bond) return no('The bondholders won\'t approve new hires');
-    const cost = delta > 0 ? 8000 * delta : 4000 * -delta; // hiring / severance
+    const cost = delta > 0 ? CREWS.hireCost * delta : CREWS.severance * -delta; // hiring / severance
+    if (delta > 0) { const e = charge(S, cost, dry); if (e) return e; }
     if (dry) return ok(cost, `${k} crews → ${v}`);
     spend(S, cost, null, false); G._monthOther = (G._monthOther || 0) + cost;
     G.crews[k] = v;
@@ -614,25 +689,53 @@ export const ACTIONS = {
       const r = b.wired || b.fiber ? 'Already wired' : b.constructing ? 'Still under construction' : pending.has(b.id) ? 'A crew is already scheduled' : !b.cnode ? 'Outside every serving area (stretch a serving area or add a cabinet)' : b.voiceQ <= 0 ? 'Too far from the switch for a dial tone' : '';
       if (r) why[r] = (why[r] || 0) + 1;
       return !r;
-    }).slice(0, 40);
+    });
     if (!bs.length) return no(Object.keys(why).sort((a, b) => why[b] - why[a])[0] || 'Nothing to wire here');
-    const plan = planWire(S, bs, { auto });
-    if (plan.error) return no(plan.error);
-    const e = charge(S, plan.cost, dry); if (e) return e;
-    const n = plan.homes.length;
-    const msg = `${n} home${n > 1 ? 's' : ''}: ${plan.tilesNew ? `${(plan.tilesNew * TILE_KFT).toFixed(2)} kft of street cable + ` : ''}${n} drop${n > 1 ? 's' : ''}${auto ? ' (incl. 30% engineering overhead)' : ''}`;
-    if (dry) return ok(plan.cost, msg, { tiles: plan.tiles, homes: plan.homes, dur: plan.dur });
+    // big orders become several jobs of at most DIST.maxHomesPerJob homes (block by block); each job plans its
+    // cable from the network plus the jobs before it and waits for the ones it hangs off
+    const per = Math.max(1, DIST.maxHomesPerJob), maxHomes = per * DIST.maxJobsPerOrder;
+    let list = bs;
+    if (ids && ids.length && bs.length > per) list = bs.slice().sort((a, b) => (a.cnode - b.cnode) || (Math.floor(a.y / 8) - Math.floor(b.y / 8)) || (Math.floor(a.x / 8) - Math.floor(b.x / 8)) || (a.y - b.y) || (a.x - b.x));
+    const capped = list.length > maxHomes;
+    if (capped) list = list.slice(0, maxHomes);
+    const chunks = [];
+    for (let k = 0; k < list.length; k += per) chunks.push(list.slice(k, k + per));
+    // plan chunk by chunk; later chunks see earlier ones as pending network (dry runs use stand-ins, removed after)
+    const plans = [], temp = [];
+    let tmpId = -1;
+    try {
+      for (const c of chunks) {
+        const plan = planWire(S, c, { auto });
+        if (plan.error) { if (!plans.length) return no(plan.error); continue; }
+        plans.push(plan);
+        if (chunks.length > 1) { const t = { id: tmpId--, kind: 'wire', steps: plan.steps, apply: { t: 'none' }, _tmp: true }; temp.push(t); G.projects.push(t); }
+      }
+    } finally { if (temp.length) G.projects = G.projects.filter(p => !p._tmp); }
+    let cost = 0, dropCost = 0, dur = 0, tilesNew = 0;
+    const tiles = [], homes = [];
+    for (const pl of plans) { cost += pl.cost; dropCost += pl.dropCost; dur += pl.dur; tilesNew += pl.tilesNew; tiles.push(...pl.tiles); homes.push(...pl.homes); }
+    const e = charge(S, cost, dry); if (e) return e;
+    const n = homes.length;
+    const msg = `${n} home${n > 1 ? 's' : ''}: ${tilesNew ? `${(tilesNew * TILE_KFT).toFixed(2)} kft of street cable + ` : ''}${n} drop${n > 1 ? 's' : ''}${plans.length > 1 ? ` in ${plans.length} jobs` : ''}${auto ? ' (incl. 30% engineering overhead)' : ''}${capped ? ` (the first ${n} homes; order the rest after)` : ''}`;
+    if (dry) return ok(cost, msg, { tiles, homes, dur: dur * BUILD_TIME_SCALE, jobs: plans.length });
     // street cable is plant (capital); drops are expensed as connection work, like the old service orders
-    spend(S, plan.cost - plan.dropCost);
-    spend(S, plan.dropCost, null, false); G._monthConn = (G._monthConn || 0) + plan.dropCost;
-    const first = S.bById.get(plan.homes[0]);
-    const st = serviceTile(S, first) || [first.x, first.y];
+    spend(S, cost - dropCost);
+    spend(S, dropCost, null, false); G._monthConn = (G._monthConn || 0) + dropCost;
     // while the tutorial runs, crews work slowly enough to watch every stage
     const tut = G.flags.tutorial && typeof G.flags.tutorial === 'object' ? 2.5 : 1;
-    const p = addProject(S, { kind: 'wire', label: `Wire ${n} home${n > 1 ? 's' : ''}`, dur: plan.dur * tut, steps: plan.steps, homes: plan.homes, auto: !!auto, x: st[0], y: st[1], after: [...(after || []), ...plan.after], apply: { t: 'none' } });
-    p.w = stepWeights(p);
+    const made = [];
+    for (let k = 0; k < plans.length; k++) {
+      const plan = plans[k], m = plan.homes.length;
+      const first = S.bById.get(plan.homes[0]);
+      const st = serviceTile(S, first) || [first.x, first.y];
+      // a later job that strings cable off an earlier one's tiles waits for it
+      const dep = k ? jobDeps(plan, plans.slice(0, k), made) : [];
+      const p = addProject(S, { kind: 'wire', label: `Wire ${m} home${m > 1 ? 's' : ''}`, dur: plan.dur * tut, steps: plan.steps, homes: plan.homes, auto: !!auto, x: st[0], y: st[1], after: [...(after || []), ...plan.after.filter(id => id > 0), ...dep], apply: { t: 'none' } });
+      p.w = stepWeights(p);
+      made.push(p.id);
+    }
     G._rev.work = (G._rev.work || 0) + 1;
-    return ok(plan.cost, quiet ? '' : `Line crew scheduled: ${msg}`, { id: p.id, homes: n });
+    return ok(cost, quiet ? '' : `Line crew${plans.length > 1 ? 's' : ''} scheduled: ${msg}`, { id: made[0], ids: made, homes: n });
   },
 
   // God mode (testing): op = cash | crews | finish | repair | disaster | tower | opt | wireAll
@@ -677,6 +780,13 @@ export const ACTIONS = {
   },
 };
 
+// which earlier jobs of the same order a job's plan hangs off (planned against stand-ins with ids -1, -2, ...)
+function jobDeps(plan, earlier, ids) {
+  const out = [];
+  for (let j = 0; j < earlier.length; j++) if (plan.after.includes(-(j + 1))) out.push(ids[j]);
+  return out;
+}
+
 function findSite(S, r) {
   const cx = Math.floor((r.x0 + r.x1) / 2), cy = Math.floor((r.y0 + r.y1) / 2);
   for (let rad = 0; rad < 10; rad++) for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
@@ -688,6 +798,12 @@ function findSite(S, r) {
 }
 
 // ---------- node upgrades ----------
+// units of an upgrade already ordered for this node (shelves of ports, 4-hour battery strings)
+function pendingNodeOrders(S, n, what) {
+  let k = 0;
+  for (const p of S.state.projects) if (p.apply && p.apply.t === 'upNode' && p.apply.id === n.id && p.apply.what === what) k += what === 'ports' ? (p.apply.arg || 1) : 1;
+  return k;
+}
 const ONE_TIME = new Set(['switch', 'power', 'generator', 'seismic', 'shake', 'meetMe', 'convert', 'vectoring', 'dsl2', 'coils']);
 export function nodeUpgradeCost(S, n, what, arg) {
   const G = S.state, yr = G.time.year;
@@ -699,7 +815,7 @@ export function nodeUpgradeCost(S, n, what, arg) {
       if (!isCO) return no('Ports live in Central Offices');
       const sw = SWITCHES[n.sw];
       const shelves = arg || 1;
-      if (n.ports + shelves * PORT_SHELF > sw.maxPorts) return no(`A ${sw.label} tops out at ${sw.maxPorts} ports`);
+      if (n.ports + (pendingNodeOrders(S, n, 'ports') + shelves) * PORT_SHELF > sw.maxPorts) return no(`A ${sw.label} tops out at ${sw.maxPorts} ports (counting shelves on order)`);
       return ok(sw.portCost * PORT_SHELF * shelves, `+${shelves * PORT_SHELF} line ports`, { dur: 0.02, label: `${n.name}: +${shelves * PORT_SHELF} ports` });
     }
     case 'switch': {
@@ -720,7 +836,7 @@ export function nodeUpgradeCost(S, n, what, arg) {
     case 'battery': {
       if (!(isCO || (isCab && CABINETS[n.kind].powered) || n.type === 'tower')) return no('Passive cabinets don\'t need power');
       const per = isCO ? COSTS.batteryPerHourCO : COSTS.batteryPerHourCab;
-      if ((n.batteryHrs || 0) >= 24) return no('24 hours is plenty');
+      if ((n.batteryHrs || 0) + 4 * pendingNodeOrders(S, n, 'battery') >= 24) return no('24 hours is plenty (counting batteries on order)');
       return ok(per * 4, '+4 hours of battery backup', { dur: 0.008, label: `${n.name}: +4 h batteries` });
     }
     case 'generator':
@@ -760,7 +876,9 @@ export function nodeUpgradeCost(S, n, what, arg) {
     case 'olt': {
       if (!isCO) return no('OLTs live in COs');
       const tech = arg || (n.olt ? n.olt.tech : 'bpon');
+      if (!PON[tech]) return no('Unknown PON');
       if (yr < PON[tech].year) return no(`${PON[tech].label} arrives in ${PON[tech].year}`);
+      if (n.olt && PON_ORDER.indexOf(tech) < PON_ORDER.indexOf(n.olt.tech)) return no(`Already on ${PON[n.olt.tech].label}`);
       if (n.olt && n.olt.tech === tech) return ok(PON[tech].oltPortCost * 4, `+4 ${PON[tech].label} ports (each feeds 32 homes)`, { dur: 0.02, arg: tech });
       const fdhs = S.state.nodes.filter(c => c.type === 'cab' && c.kind === 'fdh' && c.parent === n.id).length;
       const ports = n.olt ? n.olt.ports : 4;
@@ -812,6 +930,7 @@ export function nodeUpgradeCost(S, n, what, arg) {
       const T = LINK_TIERS[tier];
       if (T.year > yr) return no(`${T.label} arrives in ${Math.floor(T.year)}`);
       if (units > T.maxUnits) return no('Max units for this tier');
+      if (T.ch * units <= LINK_TIERS[n.ldTier].ch * n.ldUnits) return no('That would not add circuits');
       const cost = tier === n.ldTier ? T.unitCost * (units - n.ldUnits) : T.unitCost * units;
       if (cost <= 0) return no('No change');
       return ok(cost, `Long-distance trunks: ${T.label} × ${units} (${T.ch * units} circuits)`, { dur: 0.03, arg: { tier, units } });
@@ -823,6 +942,7 @@ export function nodeUpgradeCost(S, n, what, arg) {
       const T = LINK_TIERS[tier];
       if (T.year > yr) return no(`${T.label} arrives in ${Math.floor(T.year)}`);
       if (units > T.maxUnits) return no('Max units for this tier');
+      if (n.transitTier && T.mbps * units <= LINK_TIERS[n.transitTier].mbps * n.transitUnits) return no('That would not add capacity');
       const cost = tier === n.transitTier ? T.unitCost * (units - n.transitUnits) : T.unitCost * units;
       if (cost <= 0) return no('No change');
       return ok(cost * 1.5, `Internet transit: ${T.label} × ${units} (${T.mbps * units} Mbit/s)`, { dur: 0.03, arg: { tier, units } });

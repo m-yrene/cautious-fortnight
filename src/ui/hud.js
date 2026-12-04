@@ -94,7 +94,7 @@ export function createHud(ui) {
     let wv = null;
     try { wv = sim.workView ? sim.workView() : null; } catch (e) { wv = null; }
     if (wv) {
-      const busy = wv.crews.filter(c => c.kind === 'line').length, total = G.crews.line, rBusy = wv.crews.filter(c => c.kind === 'repair').length;
+      const busy = wv.busy.line, total = G.crews.line, rBusy = wv.busy.repair; // wv.crews also lists parked trucks
       setText(cCrews.v.children[0], `${busy}/${total}`);
       setText(crewQ, wv.queued.length ? `+${wv.queued.length}` : '');
       setTone(cCrews.v.children[0], busy >= total && wv.queued.length ? 'warn' : '');

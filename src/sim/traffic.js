@@ -1,12 +1,12 @@
 // Busy-hour traffic engineering: aggregate demand per node, Erlang B blocking on switches,
 // trunks and modem banks, utilisation on data links and PONs, reliability accounting.
-import { DEMAND, DIURNAL, curveAt, curveAtLog, SWITCHES, LINK_TIERS, PON, MODEM_KBPS, WIRELESS, BUILDING_KINDS, REGULATION } from '../config.js';
+import { DEMAND, DIURNAL, curveAt, curveAtLog, SWITCHES, LINK_TIERS, PON, MODEM_KBPS, WIRELESS, BUILDING_KINDS, REGULATION, PEAK_HOLD_PER_DAY, SIM_STEP_HOURS } from '../config.js';
 import { erlangB } from './util.js';
 import { coOf, routeOf, upPath, nodeCenter, bCenter, coToHub } from './network.js';
 
 const CALLS_PER_ERL_HOUR = 20;
-// busy-hour peaks decay over ~2 representative days so upgrades show up quickly
-export const PEAK_DECAY = 0.985;
+// busy-hour peaks hold for about a day (= a month) so month-end checks see that month's busy hour
+export const PEAK_DECAY = Math.pow(PEAK_HOLD_PER_DAY, SIM_STEP_HOURS / 24);
 
 function diurnal(arr, hour) {
   const h0 = Math.floor(hour) % 24, h1 = (h0 + 1) % 24, t = hour - Math.floor(hour);
