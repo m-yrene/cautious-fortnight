@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Party Line: Traffic Engineer (Windows 2000 edition)</title>
+<style>/*__CSS__*/</style>
+</head>
+<body class="w2k">
+<div class="desk" id="desk">
+  <button class="dicon" id="di-app"><i class="ic-app32"></i><span>Party Line</span></button>
+  <button class="dicon" id="di-co"><i class="ic-co32"></i><span>Main Street CO</span></button>
+  <button class="dicon" id="di-reports"><i class="ic-rep32"></i><span>Line Reports</span></button>
+  <button class="dicon" id="di-help"><i class="ic-help32"></i><span>Read Me</span></button>
+</div>
+<div class="window mainwin active maximized" id="mainwin">
+  <div class="titlebar" id="titlebar"><span class="ticon"></span><span class="ttext" id="ttext">Party Line: Traffic Engineer</span>
+    <span class="tbtns"><button class="tb min" id="main-min" aria-label="Minimize" title="Minimize"></button><button class="tb res" id="main-max" aria-label="Restore" title="Restore"></button><button class="tb close" id="main-close" aria-label="Close" title="Close"></button></span></div>
+  <div class="menubar" id="menubar" role="menubar">
+    <button data-menu="file" role="menuitem"><u>F</u>ile</button><button data-menu="game" role="menuitem"><u>G</u>ame</button><button data-menu="view" role="menuitem"><u>V</u>iew</button><button data-menu="network" role="menuitem"><u>N</u>etwork</button><button data-menu="help" role="menuitem"><u>H</u>elp</button>
+  </div>
+  <div class="client" id="client">
+    <canvas id="world"></canvas>
+    <div id="ui"></div>
+  </div>
+  <div class="statusbar" id="statusbar"><div class="grow" id="sb-msg">Ready</div><div id="sb-date"></div><div id="sb-cash"></div><div id="sb-rel"></div><div id="sb-speed"></div></div>
+</div>
+<div class="taskbar" id="taskbar">
+  <button class="startbtn" id="startbtn" aria-haspopup="true">Start</button>
+  <span class="tsep"></span>
+  <button class="task on" id="task-main">Party Line</button>
+  <div class="tray" id="tray"><i id="tray-net" class="net" title="Network: all lines in service"></i><i id="tray-warn" class="warn" title="" hidden></i><span id="clock" title="">12:00 AM</span></div>
+</div>
+<div id="menuroot"></div>
+<div id="dlgroot"></div>
+<script>/*__JS__*/</script>
+</body>
+</html>

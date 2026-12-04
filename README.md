@@ -7,6 +7,12 @@ wants a line must get one.
 **Play:** open `party-line.html` in a modern browser. It's a single self-contained file (Three.js is
 bundled in, so it works offline).
 
+**Windows 2000 edition:** `party-line-win2000.html` is the same game in a classic desktop shell:
+a window with title bar, menus (File, Game, View, Network, Help) and status bar, desktop icons, and a
+taskbar with a Start menu and a tray clock on game time. Panels become dialogs, alerts become message
+boxes, notifications become balloon tips. Every icon is drawn for this game; no Microsoft artwork is used.
+Shell shortcuts: Alt+letter opens a menu, F2 new game, Ctrl+S save, Alt+F4 close; minimizing pauses.
+
 ## The loop
 Watch traffic at the **busy hour** → spot overloads and complaints → build or upgrade → pay for it → repeat.
 
@@ -34,7 +40,7 @@ Time runs on two clocks: a day passes every 90 s at 1× (for traffic analysis), 
 npm install
 ```
 ```bash
-node build.mjs            # → party-line.html
+node build.mjs            # → party-line.html and party-line-win2000.html
 ```
 ```bash
 node tools/bot.mjs 2026   # a scripted player runs the whole 1984–2025 game headless (balancing)

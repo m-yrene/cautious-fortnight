@@ -3,6 +3,13 @@
 One browser game, bundled by `node build.mjs` into a single self-contained `party-line.html`
 (esbuild IIFE bundle + inlined CSS). Three.js r170 is bundled in (no CDN, works offline).
 
+The same build also generates the **Windows 2000 edition**, `party-line-win2000.html`, from `src/win2000/`:
+`entry.js` imports the unchanged game (`main.js`) and installs `shell.js` (desktop, window chrome, menus,
+Start menu, message boxes, status bar, taskbar tray); `index.html` is its page template; `win2000.css` is
+appended after `src/ui/style.css` and only restyles. Rules: never edit the generated HTML; shell-only
+behaviour goes in `shell.js` and drives the game only through the Sim/UI/Renderer calls the standard
+buttons use; a Win2000 change must leave `party-line.html` byte-identical.
+
 ```
 src/
   index.html        HTML template (/*__CSS__*/ and /*__JS__*/ are replaced by build.mjs)
