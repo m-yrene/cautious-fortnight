@@ -198,9 +198,9 @@ export function handholeModel() {
 // Telephone pedestal (underground drop): small beige-green post with a domed top.
 export function pedestalModel() {
   const b = new GB();
-  const c = lin(0x8a9468);
+  const c = lin(0xa7ad86);
   b.box(-0.014, 0, -0.014, 0.014, 0.06, 0.014, c, 0);
-  b.pyramid(0, 0, 0.014, 0.014, 0.06, 0.014, lin(0x7a8458), 0);
+  b.pyramid(0, 0, 0.014, 0.014, 0.06, 0.014, lin(0x969c74), 0);
   return b;
 }
 
@@ -208,19 +208,18 @@ export function pedestalModel() {
 export function stakeModel() {
   const b = new GB();
   const w = lin(0xffffff);
-  b.box(-0.006, 0, -0.006, 0.006, 0.16, 0.006, lin(0xd8c8a8), 0);
-  b.tri([0.006, 0.16, 0], [0.006, 0.115, 0], [0.065, 0.14, 0], w, 0, [0, 0, 1]);
-  b.tri([0.006, 0.16, 0], [0.065, 0.14, 0], [0.006, 0.115, 0], w, 0, [0, 0, -1]);
+  b.box(-0.008, 0, -0.008, 0.008, 0.22, 0.008, lin(0xe8dcc4), 0);
+  b.tri([0.008, 0.22, 0], [0.008, 0.15, 0], [0.1, 0.185, 0], w, 0, [0, 0, 1]);
+  b.tri([0.008, 0.22, 0], [0.1, 0.185, 0], [0.008, 0.15, 0], w, 0, [0, 0, -1]);
   return b;
 }
 
-// Floating marker over a home that waits for a drop (white: tinted per instance).
+// Floating marker over a home that waits for a drop: a pin pointing down (white: tinted per instance).
 export function dropMarkerModel() {
   const b = new GB();
-  const w = lin(0xffffff);
-  const s = 0.05, h = 0.07;
-  b.pyramid(0, 0, s, s, h, -h, w, 0); // point down
-  b.pyramid(0, 0, s, s, h, h * 0.6, w, 0);
+  const w = lin(0xffffff), d = lin(0xc8c8c8);
+  b.pyramid(0, 0, 0.07, 0.07, 0.13, -0.13, d, 0); // point down
+  b.pyramid(0, 0, 0.07, 0.07, 0.13, 0.05, w, 0);
   return b;
 }
 

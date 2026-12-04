@@ -89,7 +89,6 @@ export function createOverlays(sim, U, terrain, group, getHeight) {
   function wirePreview(w, col, hex) {
     const M = sim.map, W = M.W, G = sim.state, D = G.dist || {};
     if (!SP || SP.map !== M) { SP = createSpotCache(sim, terrain); SP.map = M; }
-    SP.reset(); // nodes may have moved the access tiles; cheap for a preview
     const set = new Set();
     for (const t of w.tiles || []) if (M.inb(t[0], t[1])) set.add(t[1] * W + t[0]);
     const has = (j) => set.has(j) || D[j] !== undefined;

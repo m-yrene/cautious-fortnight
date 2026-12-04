@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { ROAD } from '../config.js';
 import { litMaterial } from './materials.js';
 import { Inst } from './instpool.js';
+import { Ribbon } from './ribbon.js';
 import { powerPoleModel, poleModel, padMountModel, handholeModel, pedestalModel, stakeModel, dropMarkerModel, POWER_ATTACH } from './netmodels.js';
 import { poleSpot, streetNeighbors, serviceTile, nodeAccess, isUgCode } from '../sim/plant.js';
 
@@ -60,10 +61,7 @@ void main() {
     else if (k == 4) { c = rgb(30.0, 56.0, 64.0); a = 0.85; }
     else if (k == 5) { c = rgb(120.0, 96.0, 70.0); a = 0.6; }
     else { c = rgb(60.0, 130.0, 146.0); a = 0.6; }
-  } else if (power) {
-    if (uLayer > 2.5 && uLayer < 3.5) { c = rgb(236.0, 178.0, 52.0); a = 0.9; lit = true; }
-    else { c = rgb(150.0, 150.0, 150.0); a = 0.28; }
-  } else if (fiber) {
+  } else if (power) { c = rgb(150.0, 150.0, 150.0); a = 0.28; } else if (fiber) {
     if (uLayer > 1.5 && uLayer < 2.5) { c = rgb(53.0, 224.0, 255.0); a = drop ? 0.85 : 1.0; lit = true; }
     else { c = rgb(130.0, 130.0, 130.0); a = uLayer < 1.5 ? 0.3 : 0.5; }
   } else {
@@ -202,6 +200,13 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   const powerMat = litMaterial(U);
   const commMat = litMaterial(U);
   const markMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const bobMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  bobMat.onBeforeCompile = (sh) => { // markers over homes bob gently (no per-frame matrix updates)
+    sh.uniforms.uTime = U.uTime;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n  transformed.y += 0.035 * sin(uTime * 3.0 + instanceMatrix[3].x * 1.7 + instanceMatrix[3].z);\n#endif');
+  };
+  bobMat.customProgramCacheKey = () => 'pl:bob';
   const lineMat = plantLineMaterial(U);
   const planMat = plantLineMaterial(U); planMat.depthTest = false;
 
@@ -213,7 +218,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   const hhI = new Inst(group, handholeModel().build(), commMat, { cap: 256 });
   const pedI = new Inst(group, pedestalModel().build(), commMat, { cap: 256 });
   const stakeI = new Inst(group, stakeModel().build(), markMat, { cap: 64, renderOrder: 5 });
-  const markI = new Inst(group, dropMarkerModel().build(), markMat, { cap: 32, renderOrder: 5 });
+  const markI = new Inst(group, dropMarkerModel().build(), bobMat, { cap: 32, renderOrder: 5 });
   const shadowInst = [powerI, xfI, ownI, padI];
   const allInst = [powerI, xfI, padI, ownI, hhI, pedI, stakeI, markI];
 
@@ -339,6 +344,15 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   // road (freeway), a building or a node: those are passed through, the span runs on to the next support.
   const supportTile = (i) => SP.street(i) || !(M.road[i] || (sim.bAt && sim.bAt[i] >= 0) || (sim.nAt && sim.nAt[i] >= 0));
   const nbW = [];
+  // are street tiles i and j already joined by cable along the street (adjacent, or via one corner tile)?
+  function streetLinked(i, j, has) {
+    const a = SP.streetNb(i), b = SP.streetNb(j);
+    for (let p = 0; p < a.length; p++) {
+      if (a[p] === j) return true;
+      if (has(a[p])) for (let q = 0; q < b.length; q++) if (b[q] === a[p]) return true;
+    }
+    return false;
+  }
   // Draw one cable network (copper or fiber). has(i): tile carries it; air(i): aerial there.
   function drawNet(keys, has, air, h, kA, kU, off, ownNeed) {
     for (const key in keys) {
@@ -361,6 +375,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
             prev = j; j = next;
           }
           if (j === i || (j < i && supportTile(j) && air(j))) continue; // each span once (from its lower end)
+          if (g > 0 && g < 4 && SP.street(i) && SP.street(j) && streetLinked(i, j, has)) continue; // detour of the street cable
           SP.spot(j);
           const L = Math.hypot(sx[j] - sx[i], sz[j] - sz[i]);
           commLines.span(sx[i], sy[i] + h, sz[i], sx[j], sy[j] + h, sz[j], Math.min(0.1, 0.01 + 0.028 * L), Math.max(3, Math.ceil(L * 3)), kA);
@@ -403,12 +418,23 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
       if (n.type === 'tower') continue;
       const a = nodeAccess(sim, n);
       if (!a) continue;
-      const i = a[1] * W + a[0];
-      SP.spot(i);
       const copperNode = n.type === 'co' || (n.type === 'cab' && n.kind !== 'fdh');
       const fiberNode = n.type === 'hub' || n.type === 'co' || (n.type === 'cab' && (n.kind === 'fdh' || n.kind === 'fttn'));
-      if (copperNode && hasD(i)) lead(i, n, !isUgCode(D[i]), COMM_H, K_CU, K_CUUG);
-      if (fiberNode && hasF(i)) lead(i, n, !fUg(i), FIBER_H, K_FI, K_FIUG);
+      // the access tile, else the nearest cable tile next to it (the sim may not have laid cable to the node)
+      const near = (has) => {
+        const i0 = a[1] * W + a[0];
+        if (has(i0)) return i0;
+        let best = -1, bd = 9;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const x = a[0] + dx, y = a[1] + dy;
+          if (x < 0 || y < 0 || x >= W || y >= M.H) continue;
+          const j = y * W + x, d = Math.abs(dx) + Math.abs(dy);
+          if (d < bd && has(j)) { bd = d; best = j; }
+        }
+        return best;
+      };
+      if (copperNode) { const i = near(hasD); if (i >= 0) { SP.spot(i); lead(i, n, !isUgCode(D[i]), COMM_H, K_CU, K_CUUG); } }
+      if (fiberNode) { const i = near(hasF); if (i >= 0) { SP.spot(i); lead(i, n, !fUg(i), FIBER_H, K_FI, K_FIUG); } }
     }
     hhI.end(); commLines.end();
   }
@@ -450,12 +476,19 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
 
   // ---------- planned work ----------
   const ACT = [1.0, 0.55, 0.12], QUE = [0.95, 0.8, 0.5];
+  // survey paint on the sidewalk along the planned route (one translucent mesh)
+  const paintMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
+  const paint = new THREE.Mesh(new THREE.BufferGeometry(), paintMat);
+  paint.frustumCulled = false; paint.renderOrder = 4; paint.matrixAutoUpdate = false; paint.visible = false;
+  group.add(paint);
   function rebuildPlans() {
     const G = sim.state, P = sim.power || new Uint8Array(N), D = G.dist || {};
     const wv = sim.workView ? sim.workView() : null;
     let nT = 0, nD = 0;
     if (wv) for (const pl of wv.plans) { nT += pl.tiles.length; nD += pl.drops.length; }
     stakeI.begin(nT); markI.begin(nD); planLines.begin(); // pre-size: Inst growth drops instance colours
+    const rb = new Ribbon();
+    const gp = (x, z) => [x, terrain.groundH(x, z) + 0.03, z];
     if (wv) {
       for (const pl of wv.plans) {
         const kind = pl.active ? K_PLAN : K_PLANQ, col = pl.active ? ACT : QUE;
@@ -465,9 +498,9 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
         for (const [i, c] of codes) {
           SP.spot(i);
           const ug = isUgCode(c);
-          // stake beside the pole spot (along the sidewalk)
+          // survey stake beside the pole spot (along the sidewalk)
           const ox = SP.ox[i], oz = SP.oz[i];
-          const x = sx[i] - oz * 0.08 + ox * 0.01, z = sz[i] + ox * 0.08 + oz * 0.01;
+          const x = sx[i] - oz * 0.09 + ox * 0.01, z = sz[i] + ox * 0.09 + oz * 0.01;
           if (supportTile(i)) {
             const j0 = place(stakeI, x, terrain.groundH(x, z), z, Math.atan2(-oz, ox) + 0.6);
             stakeI.setColor(j0, col[0], col[1], col[2]);
@@ -478,6 +511,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
             if (codes.has(j) && j < i) continue; // edge drawn from the other end
             SP.spot(j);
             const cj = codes.has(j) ? codes.get(j) : D[j];
+            rb.strip([gp(sx[i], sz[i]), gp((sx[i] + sx[j]) / 2, (sz[i] + sz[j]) / 2), gp(sx[j], sz[j])], 0.09, col);
             if (ug || isUgCode(cj)) planLines.ground(terrain, sx[i], sz[i], sx[j], sz[j], kind, 0.05);
             else planLines.span(sx[i], sy[i] + COMM_H, sz[i], sx[j], sy[j] + COMM_H, sz[j], 0.03, 3, kind);
           }
@@ -486,20 +520,24 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
           const b = sim.bById ? sim.bById.get(id) : G.buildings.find(q => q.id === id);
           if (!b) continue;
           const f = b.foot || 1, top = heightOf('building', b);
-          const j = place(markI, b.x + f / 2, top + 0.16, b.y + f / 2, 0, f > 1 ? 1.5 : 1);
+          const j = place(markI, b.x + f / 2, top + 0.2, b.y + f / 2, 0, f > 1 ? 1.4 : 1);
           markI.setColor(j, col[0], col[1], col[2]);
           const i = svcTile(b);
           if (i < 0) continue;
           SP.spot(i);
           const base = terrain.tileBase(b.x, b.y, f);
           const bx = b.x + f / 2, bz = b.y + f / 2;
+          const dl = Math.max(0.3, Math.hypot(sx[i] - bx, sz[i] - bz));
+          const ex = bx + (sx[i] - bx) * 0.25 * f / dl, ez = bz + (sz[i] - bz) * 0.25 * f / dl;
+          rb.strip([gp(sx[i], sz[i]), gp(ex, ez)], 0.05, col);
           const ug = P[i] === 2 || isUgCode(D[i] || codes.get(i) || 0) || G.rules.buildStyle === 'underground';
-          if (ug) planLines.ground(terrain, sx[i], sz[i], bx, bz, kind, 0.05);
-          else planLines.span(sx[i], sy[i] + COMM_H, sz[i], bx + (sx[i] - bx) * 0.25 / Math.max(0.3, Math.hypot(sx[i] - bx, sz[i] - bz)), base + 0.2, bz + (sz[i] - bz) * 0.25 / Math.max(0.3, Math.hypot(sx[i] - bx, sz[i] - bz)), 0.02, 3, kind);
+          if (ug) planLines.ground(terrain, sx[i], sz[i], ex, ez, kind, 0.05);
+          else planLines.span(sx[i], sy[i] + COMM_H, sz[i], ex, base + 0.2, ez, 0.02, 3, kind);
         }
       }
     }
     stakeI.end(); markI.end(); planLines.end();
+    paint.geometry.dispose(); paint.geometry = rb.geometry(); paint.visible = rb.size > 0;
   }
 
   // ---------- change tracking ----------
@@ -522,6 +560,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     for (const k in G.fdist) b++;
     return a + ',' + b + ',' + G.nodes.length + ',' + last.n;
   }
+  const PARTS = ['power', 'cable', 'drops', 'plans'];
   let curLayer = 'none';
   function sync(dt, layer) {
     const G = sim.state;
@@ -534,18 +573,25 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     if (R.work !== last.work) { last.work = R.work; dirty.plans = true; }
     wait -= dt;
     if (wait > 0 && !last.first) return;
-    if (!(dirty.power || dirty.powerCheck || dirty.cable || dirty.cableCheck || dirty.drops || dirty.plans)) return;
-    last.first = false;
-    wait = REBUILD_GAP;
     if (dirty.powerCheck) { dirty.powerCheck = false; if (powerChanged()) dirty.power = true; }
     if (dirty.cableCheck) { dirty.cableCheck = false; const s = cableSig(); if (s !== last.cableSig) { last.cableSig = s; dirty.cable = true; } }
-    let t = performance.now();
-    if (dirty.power) { dirty.power = false; rebuildPower(); dirty.drops = dirty.cable = true; timing.power = performance.now() - t; t = performance.now(); }
-    const poles = dirty.cable || dirty.drops;
-    if (dirty.cable) { dirty.cable = false; rebuildCable(); timing.cable = performance.now() - t; t = performance.now(); }
-    if (dirty.drops) { dirty.drops = false; rebuildDrops(); timing.drops = performance.now() - t; t = performance.now(); }
-    if (poles) placeOwnPoles();
-    if (dirty.plans) { dirty.plans = false; rebuildPlans(); timing.plans = performance.now() - t; }
+    if (!(dirty.power || dirty.cable || dirty.drops || dirty.plans)) return;
+    // one part per frame (spreads the cost; the first build does everything at once); the gap
+    // starts once every part is clean, so a rev that changes every frame can't rebuild every frame
+    const all = last.first;
+    last.first = false;
+    for (const part of PARTS) {
+      if (!dirty[part]) continue;
+      const t = performance.now();
+      dirty[part] = false;
+      if (part === 'power') { rebuildPower(); dirty.drops = dirty.cable = true; }
+      else if (part === 'cable') { rebuildCable(); placeOwnPoles(); }
+      else if (part === 'drops') { rebuildDrops(); placeOwnPoles(); }
+      else rebuildPlans();
+      timing[part] = performance.now() - t;
+      if (!all) break;
+    }
+    if (!(dirty.power || dirty.cable || dirty.drops || dirty.plans)) wait = REBUILD_GAP;
     timing.rebuilds++;
   }
 
@@ -553,9 +599,9 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     curLayer = layer || 'none';
     const id = LAYER_ID[layer] ?? (layer && layer !== 'none' ? 4 : 0);
     lineMat.uniforms.uLayer.value = id;
-    // power plant recedes when a layer is up (except the power layer); our poles take the layer's tint
-    const pDim = id === 0 ? 1 : id === 3 ? 1.05 : 0.72;
-    powerMat.color.setRGB(pDim, pDim * (id === 3 ? 0.92 : 1), pDim * (id === 3 ? 0.6 : 1));
+    // the power company's plant recedes (grey, dim) when a layer is up; our poles take the copper tint
+    const pDim = id === 0 ? 1 : 0.72;
+    powerMat.color.setRGB(pDim, pDim, pDim);
     if (id === 1) commMat.color.setRGB(1.35, 0.85, 0.5); else commMat.color.setRGB(1, 1, 1);
   }
   function setShadows(on) { for (const i of shadowInst) i.setShadow(on); }
@@ -563,7 +609,8 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   function dispose() {
     for (const i of allInst) i.dispose();
     powerLines.dispose(); commLines.dispose(); dropLines.dispose(); planLines.dispose();
-    for (const m of [powerMat, commMat, markMat, lineMat, planMat]) m.dispose();
+    group.remove(paint); paint.geometry.dispose();
+    for (const m of [powerMat, commMat, markMat, bobMat, paintMat, lineMat, planMat]) m.dispose();
   }
   return {
     sync, setLayer, setShadows, setNight, dispose,
