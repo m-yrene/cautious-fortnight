@@ -1,5 +1,5 @@
 // Side sheets (one at a time): Company, Rules, Reports, Finance, Glossary, Settings, How to Play.
-import { h, icon, setText, setTone, syncList, money, titleCase, glossText, fmtNum } from './dom.js';
+import { h, icon, setText, setTone, syncList, money, titleCase, glossText, fmtNum, speedSteps } from './dom.js';
 import { GLOSSARY, GRADES } from '../config.js';
 import { createBlock } from './inspector.js';
 import { drawLineChart, drawSparkBars } from './charts.js';
@@ -274,7 +274,7 @@ export function howToPlay() {
     h('section.sec', h('h3.sec-title', { text: 'Controls' }),
       h('div.keys',
         ...[['Left-click', 'Select / use tool'], ['Left-drag', 'Pan (Inspect tool) · wire a street (Wire Homes)'], ['Right-drag', 'Pan'], ['Wheel', 'Zoom'], ['W A S D / arrows', 'Pan'], ['Q / E', 'Rotate'], ['R / F', 'Tilt'], ['Home', 'Reset camera'],
-          ['Space', 'Pause / resume'], ['Z  X  C', 'Speed 1× 3× 9×'], ['1 – 7', 'Map layers'], ['I', 'Inspect tool'], ['L', 'Wire Homes tool'], ['G', 'Glossary'], ['H', 'This help'], ['Esc', 'Cancel / close'], ['Ctrl+Shift+G', 'God mode (testing)']]
+          ['Space', 'Pause / resume'], [speedSteps().map(st => st.key).join('  '), 'Speed ' + speedSteps().map(st => st.label).join(' ')], ['1 – 7', 'Map layers'], ['I', 'Inspect tool'], ['L', 'Wire Homes tool'], ['G', 'Glossary'], ['H', 'This help'], ['Esc', 'Cancel / close'], ['Ctrl+Shift+G', 'God mode (testing)']]
           .map(([k, v]) => h('div.key', h('kbd', { text: k }), h('span', { text: v }))))),
     h('section.sec', h('h3.sec-title', { text: 'Winning' }),
       h('p', glossText('Survive to 2026. Your score is the data your network moved, multiplied by reliability: 99.9% of calls connected to win, 99.99% for a bonus, 99.999% for S+. Keep complaints under 10 per 1,000 lines or the regulator comes calling.'))));

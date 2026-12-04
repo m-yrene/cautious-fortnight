@@ -45,7 +45,7 @@ export function createInspector(ui) {
   const btnClose = h('button.icon-btn', { tip: 'Close (Esc)', 'aria-label': 'Close', onclick: () => ui.select(null) }, icon('close'));
   const extra = h('div.insp-extra');
   const bInterior = h('button.btn.btn-small', { onclick: () => sel && ui.openInterior(sel.id, cur ? cur.title : '') }, icon('eye'), 'View interior');
-  const bResize = h('button.btn.btn-small', { tip: 'Drag a new rectangle on the map for this site\'s serving area.', onclick: () => ui.tools.setTool('rect') }, icon('rect'), 'Resize serving area');
+  const bResize = h('button.btn.btn-small', { tip: 'Drag a new rectangle on the map for this site\'s serving area.', onclick: () => ui.tools.setTool('rect', true) }, icon('rect'), 'Resize serving area');
   const bServer = h('button.btn.btn-small', { onclick: () => cur && cur.nodeId && ui.select({ type: 'node', id: cur.nodeId }) }, icon('co'), 'Serving site');
   extra.append(bInterior, bResize, bServer);
   const block = createBlock(ui, { after: () => refresh(true) });

@@ -1,7 +1,7 @@
 // Party Line UI: DOM only. Renders what the Sim returns and sends Sim actions; calls the Renderer for
 // picking, previews and the camera. createUI(root, sim, renderer) → { frame(dt) }.
 import { LAYERS, PALETTE } from '../config.js';
-import { h, icon, setText, money, hexCss, createTooltip, glossText } from './dom.js';
+import { h, icon, setText, money, hexCss, createTooltip, glossText, speedSteps } from './dom.js';
 import { createHud } from './hud.js';
 import { createTools } from './tools.js';
 import { createInspector } from './inspector.js';
@@ -24,6 +24,10 @@ export function createUI(root, sim, renderer) {
   const ui = {
     sim, renderer, root, layer, canvas,
     selection: null, autoPaused: false, prevSpeed: 1, panelId: null, cb: false,
+    // running: the clock was running as of the last frame / speed change (tells an autopause that
+    // interrupted play from one that hit a game the player had paused). inGame: a real game was
+    // started or loaded (the boot world behind the title screen is a placeholder, never saved).
+    running: false, inGame: false,
   };
   const tooltip = createTooltip(root);
 
@@ -65,9 +69,18 @@ export function createUI(root, sim, renderer) {
 
   // ---------- speed ----------
   ui.setSpeed = (sp) => {
+    const G = sim.state;
+    if (!G || ui.busy || title.open) return;
+    // a required decision card holds the game: never resume behind it (remember the speed for after)
+    if (G.time.paused && alerts.open) {
+      if (sp > 0 && ui.autoPaused) ui.prevSpeed = sp;
+      hud.update();
+      return;
+    }
     ui.autoPaused = false;
     if (sp === 0) sim.togglePause(); // pause button / Space toggle, keeping the chosen speed
     else sim.setSpeed(sp);
+    ui.running = !G.time.paused;
     hud.update();
   };
   ui.afterAlert = () => {
@@ -75,6 +88,7 @@ export function createUI(root, sim, renderer) {
     if (G.alerts.length === 0 && ui.autoPaused && !G.over) {
       ui.autoPaused = false;
       if (G.time.paused) sim.setSpeed(ui.prevSpeed || 1);
+      ui.running = !G.time.paused;
     }
     hud.update();
   };
@@ -103,9 +117,16 @@ export function createUI(root, sim, renderer) {
   };
 
   // ---------- persistence ----------
+  // Saves only a real game, never the placeholder world behind the title screen or a world in the
+  // middle of a god-mode fast-forward.
+  ui.canSave = () => !!sim.state && ui.inGame && !title.open && !ui.busy;
+  let actCount = 0, saveDue = 0, stamp = null;
+  const stampNow = () => ({ year: sim.state.time.year, acts: actCount, state: sim.state });
   ui.saveGame = (announce) => {
+    if (!ui.canSave()) return false;
     try {
       localStorage.setItem(SAVE_KEY, sim.save());
+      stamp = stampNow(); saveDue = 0;
       if (announce) ui.toast('Game saved', 'ok', 2000);
       return true;
     } catch (e) {
@@ -122,7 +143,7 @@ export function createUI(root, sim, renderer) {
     ui.toast('Save exported', 'ok');
   };
   ui.importSave = (txt) => {
-    if (sim.load(txt)) { title.hide(); sim.setSpeed(1); ui.toast('Save loaded', 'ok'); }
+    if (sim.load(txt)) { ui.inGame = true; title.hide(); layer.hidden = false; sim.setSpeed(1); ui.running = true; ui.toast('Save loaded', 'ok'); }
     else ui.toast('That file is not a Party Line save (or it is from another version).', 'bad', 5000);
   };
 
@@ -155,13 +176,15 @@ export function createUI(root, sim, renderer) {
   ui.onTutorialEnd = (how) => { if (how === 'done') showHints(); };
   // after a god-mode jump: everything on screen is stale
   ui.afterJump = () => {
-    if (tutorial.active) tutorial.hide();
+    if (tutorial.active) tutorial.end('skipped');
     tools.refreshMenu();
     resetNews();
     minimap.redraw();
     panels.refresh();
     inspector.refresh(true);
     lastSaveYear = Math.floor(sim.state.time.year);
+    ui.running = false;
+    ui.saveGame(false); // one save at the end of the jump (none on the way)
     hud.update();
   };
   ui.togglePanel = (id) => { panels.toggle(id); ui.panelId = panels.id; hud.update(); };
@@ -261,6 +284,7 @@ export function createUI(root, sim, renderer) {
   }
   ui.showTitle = () => {
     sim.state.time.paused = true;
+    ui.running = false; saveDue = 0;
     closeModal();
     panels.close(); ui.panelId = null;
     layer.hidden = true;
@@ -268,6 +292,7 @@ export function createUI(root, sim, renderer) {
   };
   ui.startNew = (seed, mode, opts = {}) => {
     sim.newGame({ seed, mode, god: !!opts.god });
+    ui.inGame = true;
     sim.state.flags.tutorial = opts.tutorial === false ? 'skipped' : undefined;
     title.hide(); layer.hidden = false;
     resetUI();
@@ -276,21 +301,44 @@ export function createUI(root, sim, renderer) {
     else tutorial.start();
     const co = sim.state.nodes.find(n => n.type === 'co');
     if (co && !tutorial.active) ui.focus(co.x, co.y);
+    ui.running = !sim.state.time.paused;
     ui.saveGame(false);
   };
   ui.continueGame = () => {
     let s = null;
     try { s = localStorage.getItem(SAVE_KEY); } catch (e) { s = null; }
-    if (!s || !sim.load(s)) { ui.toast('No usable save found', 'bad'); return; }
+    if (!s) { title.note('No saved game found.', 'bad'); title.refresh(); return; }
+    if (!sim.load(s)) { title.refresh(true); title.note('That saved game can\'t be loaded: it is damaged or from an older version of Party Line. Start a new game.', 'bad'); return; }
+    ui.inGame = true;
     title.hide(); layer.hidden = false;
     resetUI();
     sim.setSpeed(1);
+    ui.running = true;
   };
   ui.blocked = () => title.open || !!modal || alerts.open || !!ui.busy;
 
   // ---------- sim events ----------
   sim.on('news', n => pushNews(n));
-  sim.on('autopause', () => { if (!ui.autoPaused) { ui.autoPaused = true; ui.prevSpeed = sim.state.time.speed || 1; } });
+  // Only an autopause that interrupted play resumes after the card: a game the player had paused
+  // (or a god-mode jump) stays paused.
+  sim.on('autopause', () => {
+    if (ui.autoPaused || ui.busy || !ui.running) return;
+    ui.autoPaused = true; ui.prevSpeed = sim.state.time.speed || 1; ui.running = false;
+  });
+  // autosave: a few seconds after a player action made while paused, and when the page is hidden/closed
+  sim.on('acted', () => {
+    if (ui.busy || !ui.inGame || title.open) return;
+    actCount++;
+    if (sim.state.time.paused) saveDue = performance.now() + 3000;
+  });
+  const saveIfChanged = () => {
+    if (!ui.canSave() || sim.state.over) return;
+    const n = stampNow();
+    if (stamp && stamp.state === n.state && stamp.year === n.year && stamp.acts === n.acts) return; // nothing new
+    ui.saveGame(false);
+  };
+  addEventListener('pagehide', saveIfChanged);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveIfChanged(); });
   sim.on('month', () => panels.month());
   sim.on('loaded', () => { if (!title.open) resetUI(); });
   sim.on('disaster', () => minimap.redraw()); // the renderer shakes the camera itself on quakes
@@ -325,9 +373,8 @@ export function createUI(root, sim, renderer) {
     if (modal || alerts.open) return;
     if (k === ' ') { e.preventDefault(); if (document.activeElement && document.activeElement.tagName === 'BUTTON') document.activeElement.blur(); ui.setSpeed(0); return; }
     const lk = k.toLowerCase();
-    if (lk === 'z') ui.setSpeed(1);
-    else if (lk === 'x') ui.setSpeed(3);
-    else if (lk === 'c') ui.setSpeed(9);
+    const sp = speedSteps().find(s => s.key.toLowerCase() === lk);
+    if (sp) ui.setSpeed(sp.v);
     else if (lk === 'i') tools.setTool('inspect');
     else if (lk === 'l') tools.setTool('wire');
     else if (lk === 'g') ui.togglePanel('glossary');
@@ -362,7 +409,9 @@ export function createUI(root, sim, renderer) {
       panels.frame(dt);
       minimap.frame(dt);
       const y = Math.floor(sim.state.time.year);
-      if (lastSaveYear !== y) { if (lastSaveYear != null && !sim.state.over) ui.saveGame(false); lastSaveYear = y; }
+      if (lastSaveYear !== y) { if (lastSaveYear != null && !sim.state.over && !ui.busy) ui.saveGame(false); lastSaveYear = y; }
+      if (saveDue && performance.now() >= saveDue) { saveDue = 0; if (!sim.state.over) ui.saveGame(false); }
+      ui.running = !sim.state.time.paused && !sim.state.over && !ui.busy;
     },
     setLayer, select: ui.select, tutorial, god, setTool: id => tools.setTool(id), toast: ui.toast, showTitle: ui.showTitle, _ui: ui,
   };

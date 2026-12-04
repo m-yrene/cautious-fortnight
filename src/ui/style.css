@@ -76,6 +76,8 @@ kbd { font: 600 10px/1 var(--mono); padding: 2px 4px; border-radius: 3px; border
 .vfd-row { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 700; letter-spacing: .06em; line-height: 1.1; }
 .vfd-sep { flex: 1; }
 .vfd-ico .ico { width: 14px; height: 14px; filter: drop-shadow(0 0 3px rgba(255, 176, 0, .7)); }
+.vfd-dial { width: 13px; height: 13px; border-radius: 50%; flex: none; border: 1px solid currentColor; background: conic-gradient(currentColor var(--p, 0deg), transparent 0); opacity: .9; box-shadow: 0 0 5px rgba(255, 176, 0, .45); }
+.vfd-time { min-width: 2ch; text-align: right; }
 .vfd-era { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #c98a00; max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 0 4px rgba(255, 176, 0, .35); }
 .hud-speed { position: relative; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-right: 1px solid rgba(255, 255, 255, .06); }
 .sp-btn { width: 32px; height: 28px; display: grid; place-items: center; font: 700 12px var(--mono); color: var(--on-slate-2); background: var(--slate-2); border: 1px solid var(--slate-line); border-radius: 3px; cursor: pointer; padding: 0; }
@@ -508,3 +510,6 @@ button.news:hover { background: #fff; color: var(--ink); }
   .tb-ico .ico { width: 16px; height: 16px; }
   .inspector { max-height: calc(100% - 62px - 214px); }
 }
+.title-ask { margin-top: 12px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; background: #fff4e0; border: 1px solid var(--amber-dim); border-radius: 5px; }
+.title-ask .btn-row { margin: 0; }
+.title-note { margin: 10px 0 0; font-size: 13px; line-height: 1.4; }

@@ -1,6 +1,6 @@
 // Small DOM helpers, icons, formatting and the shared tooltip for the UI.
-import { GLOSSARY } from '../config.js';
-import { fmtMoney, fmtNum } from '../sim/util.js';
+import { GLOSSARY, SPEEDS } from '../config.js';
+import { fmtMoney, fmtNum, MONTHS } from '../sim/util.js';
 
 export { fmtMoney, fmtNum };
 
@@ -62,6 +62,21 @@ export const hexCss = n => '#' + (n >>> 0).toString(16).padStart(6, '0');
 export function clockText(hour) {
   const hh = Math.floor(hour) % 24, mm = Math.floor((hour % 1) * 60 / 15) * 15;
   return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+
+// Game speeds from config (SPEEDS without the 0 = pause), each with its hotkey: Z X C V …
+const SPEED_KEYS = ['Z', 'X', 'C', 'V', 'B', 'N'];
+export const speedSteps = () => SPEEDS.filter(v => v > 0).slice(0, SPEED_KEYS.length).map((v, i) => ({ v, key: SPEED_KEYS[i], label: v + '×' }));
+// The calendar shown on the clocks: month + year, and how far through the month we are (from the
+// game year alone, so it reads right whatever the clock rate is).
+const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export function monthDial(year) {
+  const y = Number.isFinite(year) ? year : 1984;
+  const yr = Math.floor(y), mf = (y - yr) * 12, m = Math.max(0, Math.min(11, Math.floor(mf)));
+  const frac = Math.max(0, Math.min(0.9999, mf - m));
+  const days = m === 1 ? (yr % 4 === 0 ? 29 : 28) : [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
+  const day = 1 + Math.floor(frac * days);
+  return { label: `${MONTHS[m]} ${yr}`, frac, day, days, tip: `Day ${day} of ${MONTH_FULL[m]} ${yr}` };
 }
 
 // ---------- icons (24×24 stroke icons) ----------

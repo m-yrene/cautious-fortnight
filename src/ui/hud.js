@@ -1,5 +1,5 @@
 // Top HUD bar: VFD clock, speed controls, money, network stats, reliability, panel buttons.
-import { h, icon, setText, setTone, money, signedMoney, fmtNum, clockText } from './dom.js';
+import { h, icon, setText, setTone, money, signedMoney, fmtNum, speedSteps, monthDial } from './dom.js';
 
 const GRADE_TIP = 'Reliability grade\nShare of call attempts that connected (all-time). 99.9% = win (B), 99.99% = bonus (A), 99.999% = S+ (five nines). Your final score is data moved × the grade multiplier.';
 
@@ -13,10 +13,12 @@ export function createHud(ui) {
   };
 
   // clock
+  // month + year, then a dial and the day of the month showing how far through the month we are
   const date = h('span.vfd-date'), time = h('span.vfd-time'), sunMoon = h('span.vfd-ico');
+  const dial = h('span.vfd-dial');
   const era = h('div.vfd-era');
-  const clock = h('div.vfd', { tip: 'Date and time of day\nThe busy hour is in the evening for homes and mid-morning for offices.' },
-    h('div.vfd-row', date, h('span.vfd-sep'), sunMoon, time), era);
+  const clock = h('div.vfd', { tip: 'Date\nThe dial shows how far through the month we are. The busy hour is in the evening for homes and mid-morning for offices.' },
+    h('div.vfd-row', date, h('span.vfd-sep'), sunMoon, dial, time), era);
 
   // speed
   const spBtn = (sp, label, key) => {
@@ -24,7 +26,7 @@ export function createHud(ui) {
       sp === 0 ? icon('pause') : label);
     b.sp = sp; return b;
   };
-  const speedBtns = [spBtn(0, '', 'Space'), spBtn(1, '1×', 'Z'), spBtn(3, '3×', 'X'), spBtn(9, '9×', 'C')];
+  const speedBtns = [spBtn(0, '', 'Space'), ...speedSteps().map(st => spBtn(st.v, st.label, st.key))];
   const autoBadge = h('div.auto-badge', { text: 'AUTO-PAUSED', tip: 'Paused by an event\nResolve the card to carry on at your previous speed, or press Space.' });
   autoBadge.hidden = true;
   const speed = h('div.hud-speed', speedBtns, autoBadge);
@@ -67,10 +69,14 @@ export function createHud(ui) {
 
   function update() {
     const s = sim.summary();
-    const d = s.dateLabel || `${s.monthName} ${s.yearInt}`;
-    setText(date, d.toUpperCase());
-    setText(time, clockText(s.hour));
-    const day = s.hour >= 6 && s.hour < 18.5;
+    const md = monthDial(s.year);
+    setText(date, md.label.toUpperCase());
+    setText(time, String(md.day).padStart(2, '0'));
+    const deg = Math.round(md.frac * 360);
+    if (dial._deg !== deg) { dial._deg = deg; dial.style.setProperty('--p', deg + 'deg'); }
+    if (clock.dataset.tip !== md.tip) clock.dataset.tip = `${md.tip}\nThe dial shows how far through the month we are. The busy hour is in the evening for homes and mid-morning for offices.`;
+    const vh = sim.visualHour ? sim.visualHour() : s.hour;
+    const day = vh >= 6 && vh < 18.5;
     if (sunMoon._day !== day) { sunMoon._day = day; sunMoon.replaceChildren(icon(day ? 'sun' : 'moon')); }
     setText(era, s.era);
     for (const b of speedBtns) b.classList.toggle('on', s.paused ? b.sp === 0 : b.sp === s.speed);
