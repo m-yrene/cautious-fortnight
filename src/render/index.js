@@ -30,6 +30,7 @@ export function createRenderer(canvas, sim) {
   let quality = null;
   let time = 0;
   let interior = null;
+  let crewFocus = null;       // crew slot highlighted by setCrewFocus
   const stats = { calls: 0, triangles: 0, frameMs: 0, jsMs: 0, particles: 0 };
   const last = { b: -1, n: -1, l: -1, unlocked: '', outKey: '', layerT: 0, litT: 0, constructT: 0, constructSig: '' };
 
@@ -57,6 +58,7 @@ export function createRenderer(canvas, sim) {
     const poles = createPoles(sim, U, terrain, group, { heightOf });
     const crews = createCrews(sim, U, terrain, group, { heightOf, camera: () => camCtl.camera, pxPerUnit: () => camCtl.pxPerUnit * renderer.getPixelRatio(), dpr: () => renderer.getPixelRatio() });
     world = { group, terrain, buildings, trees, network, particles, fx, overlays, poles, crews, heightOf, map: sim.map };
+    crews.setFocus(crewFocus);
     last.b = last.n = last.l = -1; last.unlocked = '';
     quality = null;
     const co = sim.state.nodes.find(n => n.type === 'co');
@@ -235,8 +237,25 @@ export function createRenderer(canvas, sim) {
   }
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
+  // crew trucks: screen-space pick against the drawn trucks (generous radius: they are small)
+  function pickCrew(clientX, clientY) {
+    if (!world) return null;
+    const rc = canvas.getBoundingClientRect();
+    camCtl.camera.updateMatrixWorld();
+    const r = Math.max(14, Math.min(40, camCtl.pxPerUnit * 0.45));
+    return world.crews.pick(clientX - rc.left, clientY - rc.top, rc.width, rc.height, camCtl.camera, r);
+  }
   function pick(clientX, clientY) {
     if (!world) return null;
+    const crew = pickCrew(clientX, clientY);
+    const p = pickWorld(clientX, clientY);
+    if (crew == null) return p ? Object.assign(p, { crew: null }) : null;
+    if (p) return Object.assign(p, { crew });
+    const c = world.crews.position(crew);
+    const x = c ? Math.floor(c.x) : 0, y = c ? Math.floor(c.z) : 0;
+    return { x, y, building: null, node: null, link: null, wx: (c ? c.x : 0) - 0.5, wy: (c ? c.z : 0) - 0.5, crew };
+  }
+  function pickWorld(clientX, clientY) {
     const rc = canvas.getBoundingClientRect();
     ndc.set(((clientX - rc.left) / rc.width) * 2 - 1, -((clientY - rc.top) / rc.height) * 2 + 1);
     camCtl.camera.updateMatrixWorld();
@@ -288,6 +307,12 @@ export function createRenderer(canvas, sim) {
     resize,
     setLayer,
     pick,
+    pickCrew,
+    // highlight a crew truck (ring), draw its remaining route on the road and a pin at its destination
+    setCrewFocus(slot) { crewFocus = slot == null ? null : slot; if (world) world.crews.setFocus(crewFocus); },
+    get crewFocus() { return crewFocus; },
+    // where the truck is drawn (world coords), e.g. to fly the camera to it; null when not on screen yet
+    crewPosition(slot) { return world ? world.crews.position(slot) : null; },
     setPreview(p) { if (world) world.overlays.setPreview(p || null); },
     setSelection(s) { if (world) world.overlays.setSelection(s || null); },
     focus(x, y, zoom) { camCtl.focus(x + 0.5, y + 0.5, zoom); },
