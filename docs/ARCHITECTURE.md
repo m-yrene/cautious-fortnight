@@ -52,6 +52,12 @@ M = {
   trees:   [[x, y, kind]]   // decorative; kind 0 palm, 1 oak, 2 shrub/chaparral (float x,y allowed)
   faultLine: [[x, y], ...]  // polyline (float tile coords) for the hazard overlay
   hub: {x, y}               // long-distance toll hub site (map edge, connects to National Telco)
+  washLine: [[x, z], ...]   // flood-channel centreline in world coords; every tile the drawn channel
+                            //   (out to CHANNEL.lip) touches is TERRAIN.WASH (no lots/trees/local streets)
+  overpass: Uint8Array(W*H) // 1 on freeway tiles where an arterial crosses on an overpass deck (north-south)
+  diag:     Uint8Array(W*H) // 1 on diagonal-boulevard tiles (45° paint joins consecutive ones)
+  clear:    Uint8Array(W*H) // 1 on the boulevard's corner tiles (half paved): no lots, buildings or trees
+  freewayY                  // first freeway row (the freeway is rows freewayY, freewayY+1)
 }
 ```
 Road connectivity is implied by neighbours (8-neighbourhood; diagonal arterials exist).
@@ -247,6 +253,32 @@ r.shake(intensity)                     // camera shake (quakes)
 ```
 Controls: wheel zoom, right-drag pan, middle-drag rotate (also Q/E), R/F tilt, WASD/arrow pan,
 left-drag pans when no tool is active.
+
+### Ground surface, roads and structures (`render/terrain.js`)
+* **`terrain.groundH(x, z)`** (alias `terrain.surfaceH`, exposed as `r.groundH(x, z)`) — world height of the
+  *visible surface* at a world point: wash-bridge decks (street level), overpass decks (street level,
+  interpolated between the two approaches), the sunken freeway lanes (`FREEWAY.surfaceH`, −0.85), the
+  channel's concrete profile, else the terrain. Anything that stands on or drives over the ground (poles,
+  cable, crews, particles, previews, streetlights) must use it. `terrain.terrainH(x, z)` is the mesh under
+  decks and the channel; `terrain.tileBase(x, y, foot)` places buildings.
+* **`isDrivable(M, x, y)` / `canDrive(M, x0, y0, x1, y1)`** (exported from `render/terrain.js`; also
+  `terrain.isDrivable(x, y)`, `terrain.canDrive(...)`, `r.isDrivable`, `r.canDrive`) — a vehicle may be on
+  local/arterial tiles and on freeway tiles only where `M.overpass` carries an arterial; overpass steps
+  must be straight through (north-south); diagonal steps only along a diagonal road (neither orthogonal
+  tile drivable). The freeway lanes are never drivable (crews don't use the freeway).
+  `terrain.underFreeway(x, z)`: point over the sunken lanes (cable there is in conduit, not drawn).
+* The freeway is a cut: retaining walls (culvert headwalls where the channel passes under), sound walls
+  where streets dead-end, median barrier, overpass decks with railings and a pier. The channel dips to
+  `CHANNEL.dipFloorH` near the cut and is clipped there. Channel tiles get a 4×4 terrain sub-grid carved
+  just under the concrete. Geometry numbers live in `config.js` (`CHANNEL`, `FREEWAY`).
+* Plant (`poles.js`): power conductors only between two real poles; across the freeway only along an
+  overpass deck. Aerial cable never spans the sunken lanes, nor ends at a tile without a support; no own
+  poles in the channel. Riser poles (transformer + conduit) where overhead power feeds an underground street.
+* Trunk/feeder/backhaul links (`network.js`) are screen-widened quads, ~2–3 device px by tier
+  (`linkWidthPx`), one draw call; street cable and drops stay 1-px lines. `pick()` marches from above the
+  tallest object and measures links along the ray at each wire's drawn height.
+* World rebuild (`disposeWorld`): every part's `dispose()` (fx unsubscribes from `sim.on('disaster')`;
+  `Inst.dispose()` frees its geometry), then all geometry and materials left in the world group.
 
 ## UI API (`createUI(root, sim, renderer)`)
 `ui.frame(dt)` — refresh HUD (throttled), handle tool state. UI owns all input on the canvas

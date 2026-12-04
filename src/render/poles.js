@@ -9,7 +9,7 @@
 // Few draw calls: one InstancedMesh per model, one LineSegments per part (colours by kind in the shader,
 // so layer/night changes are uniform updates, not rebuilds). Rebuilds are rev-driven and throttled.
 import * as THREE from 'three';
-import { ROAD } from '../config.js';
+import { ROAD, TERRAIN } from '../config.js';
 import { litMaterial } from './materials.js';
 import { Inst } from './instpool.js';
 import { Ribbon } from './ribbon.js';
@@ -125,7 +125,8 @@ export class PlantLines {
     let px = ax, pz = az, py = terrain.groundH(ax, az) + lift;
     for (let s = 1; s <= steps; s++) {
       const t = s / steps, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = terrain.groundH(x, z) + lift;
-      this.seg(px, py, pz, x, y, z, k, d0 + L * (t - 1 / steps), d0 + L * t);
+      // under the sunken freeway the conduit is out of sight (no marks down the cut walls)
+      if (!(terrain.underFreeway && terrain.underFreeway((px + x) / 2, (pz + z) / 2))) this.seg(px, py, pz, x, y, z, k, d0 + L * (t - 1 / steps), d0 + L * t);
       px = x; py = y; pz = z;
     }
   }
@@ -239,10 +240,31 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   const armX = new Float32Array(N), armZ = new Float32Array(N);
   let powerCopy = null;
   const nbT = [];
+  const ovp = M.overpass || new Uint8Array(N);
+  const fwyLane = (i) => M.road[i] === ROAD.FREEWAY && !ovp[i];
+  // the pole a power span from street tile i reaches through neighbour j: j itself, or across an overpass
+  // deck (straight through, north-south) the street tile beyond it; -1 over the sunken freeway lanes
+  function spanEnd(i, j) {
+    if (SP.street(j)) return j;
+    if (!ovp[j] || (j % W) !== (i % W)) return -1;
+    const step = j > i ? W : -W;
+    let k = j, g = 0;
+    while (k >= 0 && k < N && ovp[k] && g++ < 8) k += step;
+    return k >= 0 && k < N && SP.street(k) ? k : -1;
+  }
+  const padForce = new Uint8Array(N);
   function rebuildPower() {
     const P = sim.power;
     powerI.begin(); xfI.begin(); padI.begin(); powerLines.begin();
+    padForce.fill(0);
     if (P) {
+      // riser poles: an overhead line feeding an underground-power street drops down the pole to a pad-mount
+      const riser = new Uint8Array(N);
+      for (let i = 0; i < N; i++) {
+        if (P[i] !== 1 || !SP.street(i)) continue;
+        const a = SP.streetNb(i);
+        for (let k = 0; k < a.length; k++) if (P[a[k]] === 2 && SP.street(a[k])) { riser[i] = 1; if (!padForce[a[k]]) padForce[a[k]] = 1; break; }
+      }
       for (let i = 0; i < N; i++) {
         const p = P[i];
         if (!p || !SP.street(i)) continue;
@@ -263,8 +285,13 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
           const ax = -Math.sin(th), az = Math.cos(th); // perpendicular to the line
           armX[i] = ax; armZ[i] = az;
           const rot = Math.atan2(-az, ax);
-          place(ihash(i * 3 + 1) < 0.14 ? xfI : powerI, sx[i], sy[i], sz[i], rot);
-        } else if (p === 2 && ihash(i * 5 + 2) < 0.28) {
+          place(riser[i] || ihash(i * 3 + 1) < 0.14 ? xfI : powerI, sx[i], sy[i], sz[i], rot);
+          if (riser[i]) {
+            // riser conduit down the pole (on the street side of the pole, below the crossarm)
+            const ox = -SP.ox[i] * 0.02, oz = -SP.oz[i] * 0.02;
+            powerLines.seg(sx[i] + ox, sy[i] + POWER_ATTACH[0][1] - 0.02, sz[i] + oz, sx[i] + ox, sy[i] + 0.01, sz[i] + oz, K_POWER);
+          }
+        } else if (p === 2 && (padForce[i] || ihash(i * 5 + 2) < 0.28)) {
           // pad-mount transformer just behind the sidewalk
           const ox = SP.ox[i], oz = SP.oz[i];
           if (ox || oz) {
@@ -273,13 +300,15 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
           }
         }
       }
-      // conductors
+      // conductors: only between two real poles (never to a tile without one); across the freeway
+      // only along an overpass deck
       for (let i = 0; i < N; i++) {
         if (P[i] !== 1 || !SP.street(i)) continue;
         const a = SP.streetNb(i);
         for (let k = 0; k < a.length; k++) {
-          const j = a[k];
+          const j = spanEnd(i, a[k]);
           if (j <= i || P[j] !== 1) continue;
+          SP.spot(j);
           const dx = sx[j] - sx[i], dz = sz[j] - sz[i];
           const L = Math.hypot(dx, dz) || 1;
           const px = -dz / L, pz = dx / L;
@@ -342,7 +371,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   }
   // Off-street cable tiles (cross-country runs) get our own pole at the tile centre, unless the tile is a
   // road (freeway), a building or a node: those are passed through, the span runs on to the next support.
-  const supportTile = (i) => SP.street(i) || !(M.road[i] || (sim.bAt && sim.bAt[i] >= 0) || (sim.nAt && sim.nAt[i] >= 0));
+  const supportTile = (i) => SP.street(i) || !(M.road[i] || M.terrain[i] === TERRAIN.WASH || (sim.bAt && sim.bAt[i] >= 0) || (sim.nAt && sim.nAt[i] >= 0));
   const nbW = [];
   // are street tiles i and j already joined by cable along the street (adjacent, or via one corner tile)?
   function streetLinked(i, j, has) {
@@ -365,16 +394,19 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
       for (let k = 0; k < nbA.length; k++) {
         let j = nbA[k];
         if (ai && air(j)) {
-          // walk through pass-through tiles to the next support
-          let prev = i, g = 0;
+          // walk through pass-through tiles to the next support (never over the sunken freeway lanes:
+          // aerial cable crosses the freeway only along an overpass)
+          let prev = i, g = 0, lane = fwyLane(j);
           while (!supportTile(j) && air(j) && g++ < 200) {
             SP.cableNb(j, has, nbW);
             let next = -1, cnt = 0;
             for (let q = 0; q < nbW.length; q++) if (nbW[q] !== prev) { next = nbW[q]; cnt++; }
             if (cnt !== 1) break;
             prev = j; j = next;
+            if (fwyLane(j)) lane = true;
           }
-          if (j === i || (j < i && supportTile(j) && air(j))) continue; // each span once (from its lower end)
+          if (lane || !supportTile(j) || !air(j)) continue; // no span over the freeway or to nowhere
+          if (j === i || j < i) continue; // each span once (from its lower end)
           if (g > 0 && g < 4 && SP.street(i) && SP.street(j) && streetLinked(i, j, has)) continue; // detour of the street cable
           SP.spot(j);
           const L = Math.hypot(sx[j] - sx[i], sz[j] - sz[i]);
@@ -387,7 +419,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
         if (!ai && !air(j)) commLines.ground(terrain, ix, iz, jx, jz, kU, GROUND_LIFT + off * 0.1);
         else {
           const a = ai ? i : j;
-          commLines.seg(sx[a], sy[a] + h, sz[a], sx[a], sy[a] + 0.02, sz[a], kA); // riser down the pole
+          if (supportTile(a)) commLines.seg(sx[a], sy[a] + h, sz[a], sx[a], sy[a] + 0.02, sz[a], kA); // riser down the pole
           commLines.ground(terrain, ix, iz, jx, jz, kU, GROUND_LIFT + off * 0.1);
         }
       }
@@ -509,6 +541,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
           for (let k = 0; k < nbA.length; k++) {
             const j = nbA[k];
             if (codes.has(j) && j < i) continue; // edge drawn from the other end
+            if (fwyLane(i) || fwyLane(j)) continue; // not over the sunken freeway lanes
             SP.spot(j);
             const cj = codes.has(j) ? codes.get(j) : D[j];
             rb.strip([gp(sx[i], sz[i]), gp((sx[i] + sx[j]) / 2, (sz[i] + sz[j]) / 2), gp(sx[j], sz[j])], 0.09, col);

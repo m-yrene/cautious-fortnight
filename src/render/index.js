@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { BUILDING_KINDS } from '../config.js';
 import { createUniforms } from './materials.js';
-import { createTerrain } from './terrain.js';
+import { createTerrain, isDrivable, canDrive } from './terrain.js';
 import { createBuildings } from './buildings.js';
 import { createTrees } from './trees.js';
 import { createNetwork } from './network.js';
@@ -66,8 +66,16 @@ export function createRenderer(canvas, sim) {
   function disposeWorld() {
     if (!world) return;
     world.buildings.dispose(); world.trees.dispose(); world.network.dispose(); world.poles.dispose(); world.crews.dispose();
+    world.fx.dispose();
+    for (const k of ['particles', 'overlays']) if (world[k] && world[k].dispose) world[k].dispose();
     scene.remove(world.group);
-    world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    // whatever is still in the group (terrain, structures, markings, overlays, particles): geometry + materials
+    const mats = new Set();
+    world.group.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) for (const m of Array.isArray(o.material) ? o.material : [o.material]) mats.add(m);
+    });
+    for (const m of mats) m.dispose();
     world = null;
   }
 
@@ -212,6 +220,19 @@ export function createRenderer(canvas, sim) {
   }
 
   // ---- picking ----
+  const pickTopCache = { b: -1, n: -1, v: 8 };
+  function pickTop() {
+    const R = sim.state._rev || {};
+    if (pickTopCache.b === R.buildings && pickTopCache.n === R.network && last.b === R.buildings && last.n === R.network) return pickTopCache.v;
+    let m = 0;
+    const M = sim.map;
+    for (let i = 0; i < M.elev.length; i++) if (M.elev[i] > m) m = M.elev[i];
+    m += 0.6;
+    for (const h of world.network.nodeHeight.values()) if (h > m) m = h;
+    for (const b of sim.state.buildings) { const h = world.heightOf('building', b); if (h > m) m = h; }
+    pickTopCache.b = R.buildings; pickTopCache.n = R.network; pickTopCache.v = m + 0.5;
+    return pickTopCache.v;
+  }
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   function pick(clientX, clientY) {
@@ -223,12 +244,12 @@ export function createRenderer(canvas, sim) {
     const o = ray.ray.origin, d = ray.ray.direction;
     if (d.y > -1e-4) return null;
     const M = sim.map, T = world.terrain;
-    // march from above the tallest building down to the ground
-    const top = 7.5;
+    // march from above the tallest object (towers on hills, office towers) down to the ground
+    const top = pickTop();
     let t = (top - o.y) / d.y;
     const horiz = Math.hypot(d.x, d.z);
     const step = horiz > 1e-3 ? 0.12 / horiz : 1;
-    const tEnd = (-1 - o.y) / d.y;
+    const tEnd = (-1.6 - o.y) / d.y; // the channel floor dips to ~-1.2 at the freeway culvert
     let hitX = null, hitZ = null, objTile = null;
     for (let k = 0; k < 2000 && t <= tEnd; k++, t += Math.min(step, (tEnd - t) + 1e-3)) {
       const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
@@ -253,10 +274,10 @@ export function createRenderer(canvas, sim) {
     const x = objTile ? objTile[0] : Math.floor(hitX), y = objTile ? objTile[1] : Math.floor(hitZ);
     if (x < 0 || y < 0 || x >= M.W || y >= M.H) return null;
     const at = sim.at(x, y);
-    // ground point for link proximity
     let gx = hitX, gz = hitZ;
     if (objTile) { gx = x + 0.5; gz = y + 0.5; }
-    let link = world.network.nearestLink(gx, gz, 0.6);
+    // links: measured along the ray against the wires where they are drawn (pole line, sag height)
+    let link = world.network.nearestLink(o, d, 0.45);
     if (!link && at.links && at.links.length) link = at.links[0];
     return { x, y, building: at.building || null, node: at.node || null, link: link || null, wx: gx - 0.5, wy: gz - 0.5 };
   }
@@ -285,7 +306,10 @@ export function createRenderer(canvas, sim) {
       const rc = canvas.getBoundingClientRect();
       return { x: rc.left + (v.x + 1) / 2 * rc.width, y: rc.top + (1 - v.y) / 2 * rc.height };
     },
+    // visible surface height (decks, sunken freeway, channel) — the same as terrain.groundH / surfaceH
     groundH(x, z) { return world ? world.terrain.groundH(x, z) : 0; },
+    isDrivable(x, y) { return isDrivable(sim.map, x, y); },
+    canDrive(x0, y0, x1, y1) { return canDrive(sim.map, x0, y0, x1, y1); },
     getView() { return camCtl.getView(); },
     setView(v) { camCtl.setView(v); },
     onKey(e) { return camCtl.onKey(e); },

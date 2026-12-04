@@ -365,6 +365,14 @@ export const TERRAIN = { FLAT: 0, HILL: 1, WASH: 2, PARK: 3 };
 export const ROAD = { NONE: 0, LOCAL: 1, ARTERIAL: 2, FREEWAY: 3 };
 export const ZONE = { NONE: 0, RES: 1, COM: 2, RURAL: 3 };
 
+// ---------- Map geometry shared by mapgen and the renderer (world units, 1 tile = 1) ----------
+// The concrete flood channel is drawn along M.washLine; every tile the drawn band touches is WASH terrain,
+// so no lot, tree or ordinary street sits on its walls. Half-widths from the centreline:
+// lip (outer edge of the concrete apron), bank (top of the sloped wall), foot (bottom of the wall), water.
+export const CHANNEL = { lip: 1.3, bank: 1.08, foot: 0.55, water: 0.2, bankH: 0.035, floorH: -0.36,
+  dipFloorH: -1.22, dipRun: 6 };   // near the freeway the floor dips to dipFloorH (culvert under the cut)
+export const FREEWAY = { surfaceH: -0.85, deckT: 0.16, wallH: 0.15 }; // sunken lanes; overpass deck thickness; sound wall
+
 // ---------- Layers (map overlays) ----------
 export const LAYERS = [
   { id: 'none',    label: 'Normal',        key: '1' },

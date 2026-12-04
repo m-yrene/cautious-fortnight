@@ -17,7 +17,7 @@ export function createTrees(sim, U, terrain, group) {
     for (let y = 0; y < M.H; y++) for (let x = 0; x < M.W; x++) {
       const i = M.idx(x, y);
       const a = r(), b = r(), c = r(), d = r();
-      if (M.zone[i] !== 1 || M.road[i] || M.terrain[i] !== 0 || (M.lotAt && M.lotAt[i] >= 0)) continue;
+      if (M.zone[i] !== 1 || M.road[i] || M.terrain[i] !== 0 || (M.lotAt && M.lotAt[i] >= 0) || (M.clear && M.clear[i])) continue;
       if (a > 0.3) continue;
       byKind[b < 0.3 ? 0 : 1].push([x + 0.2 + c * 0.6, y + 0.2 + d * 0.6, b < 0.3 ? 0 : 1]);
     }
@@ -53,6 +53,6 @@ export function createTrees(sim, U, terrain, group) {
   }
   rebuild();
   function setShadows(on) { for (const m of meshes) m.castShadow = on; }
-  function dispose() { for (const m of meshes) { group.remove(m); m.dispose(); } for (const g of geos) g.dispose(); }
+  function dispose() { for (const m of meshes) { group.remove(m); m.dispose(); } for (const g of geos) g.dispose(); mat.dispose(); }
   return { rebuild, setShadows, dispose, meshes };
 }

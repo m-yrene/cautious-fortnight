@@ -5,7 +5,7 @@ export class Inst {
   constructor(group, geo, mat, opts = {}) {
     this.group = group; this.geo = geo; this.mat = mat; this.winGeo = opts.winGeo || null; this.winMat = opts.winMat || null;
     this.cap = 0; this.n = 0; this.mesh = null; this.win = null; this.shadow = !!opts.shadow;
-    this.renderOrder = opts.renderOrder || 0;
+    this.renderOrder = opts.renderOrder || 0; this.ownMat = !!opts.ownMat;
     this._grow(opts.cap || 16);
   }
   _grow(cap) {
@@ -46,8 +46,11 @@ export class Inst {
   }
   colorsDirty() { this.mesh.instanceColor.needsUpdate = true; }
   setShadow(on) { this.shadow = on; this.mesh.castShadow = on; this.mesh.receiveShadow = on; }
+  // frees the instance buffers and the geometry (each Inst is built with its own geometry); materials are
+  // shared between pools and disposed by their owner, unless opts.ownMat handed them over
   dispose() {
-    this.group.remove(this.mesh); this.mesh.dispose();
-    if (this.win) { this.group.remove(this.win); this.win.dispose(); }
+    this.group.remove(this.mesh); this.mesh.dispose(); this.geo.dispose();
+    if (this.win) { this.group.remove(this.win); this.win.dispose(); this.winGeo.dispose(); }
+    if (this.ownMat) { this.mat.dispose(); if (this.winMat) this.winMat.dispose(); }
   }
 }

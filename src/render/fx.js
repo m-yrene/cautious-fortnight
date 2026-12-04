@@ -53,7 +53,7 @@ export function createFX(sim, U, terrain, group, getHeight) {
     if (r2) { r2.t = -0.5; r2.r = r.r * 0.8; r2.x = r.x; r2.z = r.z; }
     if (shakeCb) shakeCb(Math.min(1.5, 0.35 + ((d.mag || 6) - 5) * 0.45));
   }
-  sim.on('disaster', (d) => { if (d && d.kind === 'quake') { seen.add('quake:' + d.start); quake(d); } });
+  const offDisaster = sim.on('disaster', (d) => { if (d && d.kind === 'quake') { seen.add('quake:' + d.start); quake(d); } });
 
   // ---- markers ----
   const RED = srgb(0xff4040), BLUE = srgb(0x4fa3ff), ORANGE = srgb(0xff9a3c), REDDOT = srgb(0xd53030);
@@ -223,5 +223,15 @@ export function createFX(sim, U, terrain, group, getHeight) {
 
   function onShake(cb) { shakeCb = cb; }
   function forceMarkers() { markerTimer = 0; }
-  return { markers, update, onShake, forceMarkers, hasHeat: () => sim.state.disasters.some(d => d.kind === 'heat' && d.until > sim.state.time.year) };
+  // world rebuild / renderer teardown: drop the sim subscription (it would keep this world alive) and GPU objects
+  function dispose() {
+    if (typeof offDisaster === 'function') offDisaster();
+    shakeCb = null;
+    for (const pc of [markers, glow, smoke, lamps]) { group.remove(pc.obj); pc.geo.dispose(); pc.mat.dispose(); }
+    for (const r of rings) { group.remove(r.m); r.m.material.dispose(); }
+    ringGeo.dispose();
+    for (const o of [water, wind]) { group.remove(o); o.geometry.dispose(); o.material.dispose(); }
+    fireSpots.clear(); seen.clear();
+  }
+  return { markers, update, onShake, forceMarkers, dispose, hasHeat: () => sim.state.disasters.some(d => d.kind === 'heat' && d.until > sim.state.time.year) };
 }
