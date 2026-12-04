@@ -7,6 +7,7 @@ import {
 import { clamp, inRect, fmtMoney } from './util.js';
 import { assignServing, bbCapability, coOf, isLive } from './network.js';
 import { refreshOutages } from './events.js';
+import { computePower } from './plant.js';
 
 const DAY_HOURS_EQUIV = 6; // erlang busy-hour → daily erlang-hours
 export const hash01 = (n) => { let x = Math.imul(n ^ 0x5bd1e995, 0x27d4eb2d); x ^= x >>> 15; x = Math.imul(x, 0x165667b1); x ^= x >>> 13; return ((x >>> 0) % 10000) / 10000; };
@@ -120,6 +121,7 @@ export function monthly(S) {
   }
   finishConstruction(S);
   growth(S);
+  computePower(S);
   assignServing(S);
 
   // ---- demand constants ----
@@ -166,7 +168,6 @@ export function monthly(S) {
   if (G.mode === 'sandbox') crewConnect = 1e9;
   let connCost = 0, waitingTotal = 0, lines = 0, bbSubs = 0, complaintsTotal = 0, fiberCut = 0;
   const causeCount = {};
-  const autoConnect = G.rules.autoConnect !== 'off';
   const cutover = G.rules.autoCutover !== 'manual';
   const usfSpeed = y < 2012 ? 4 : y < 2018 ? 10 : 25;
   for (const b of G.buildings) {
@@ -178,7 +179,7 @@ export function monthly(S) {
       const f = S.nodeById.get(b.fnode);
       const co = f && coOf(S, f);
       if (co && f && isLive(f) && oltRoom(S, co, ponSubs)) {
-        b.fiber = true; fiberCut++;
+        b.fiber = true; b.wired = true; fiberCut++;
         const cost = CONNECT_COST.fttp * Math.max(1, b.lines + b.bb * 0.5) * (G.rd.fiber ? 0.85 : 1);
         connCost += cost; crewConnect -= Math.max(1, b.units * 0.3);
         b.node = f.id; G._rev.network++;
@@ -223,7 +224,8 @@ export function monthly(S) {
     else if (b.lines < targetLines) {
       let need = targetLines - b.lines;
       let ok = 0;
-      if (n && b.voiceQ > 0 && autoConnect && !b.out) {
+      // a home needs a drop (wired) before crews can jumper lines to it; fiber homes come with one
+      if (n && b.voiceQ > 0 && (b.wired || b.fiber) && !b.out) {
         if (b.fiber) ok = need;
         else {
           const co = n.type === 'co' ? n : coOf(S, n);
@@ -295,7 +297,7 @@ export function monthly(S) {
     complaintsTotal += c;
     lines += b.lines; bbSubs += b.bb; waitingTotal += b.waiting;
   }
-  for (const n of G.nodes) if (n.type === 'co') n._portLines = coPortUse.get(n.id) || 0;
+  for (const n of G.nodes) if (n.type === 'co') { n._portLines = coPortUse.get(n.id) || 0; n._newLines = 0; }
   for (const n of G.nodes) if (n.type === 'cab') n._lineUse = cabLineUse.get(n.id) || 0;
   for (const n of G.nodes) n._dslUse = dslUse.get(n.id) || 0;
   for (const [id, v] of ponSubs) { const n = S.nodeById.get(id); if (n) n._ponSubs = v; }

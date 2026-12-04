@@ -172,6 +172,62 @@ sim.routeOf(buildingId) → [[x,y],...]           // building → serving node �
 | `usfBid` | `{rect}` |
 | `setting` | `{key, value}` (settings.*; nested autopause via key `autopause.disaster`) |
 
+## Outside plant, wiring and crews (v0.2)
+
+**Power company poles** (`src/sim/plant.js`, derived, not saved): `S.power: Uint8Array(W*H)` per road tile:
+0 none, 1 power poles, 2 underground power. A street tile gets power as soon as a building (even one under
+construction) stands beside it (8-neighbourhood) or a node sits there; arterials always get poles; homes built
+before the game are on poles; later superblocks roll against `POWER.ugShare(builtYear)` for underground power.
+Recomputed monthly after growth (`computePower`), bumps `G._rev.plant` when it changes.
+
+`poleSpot(M, x, y) → [wx, wz]` (world coords in tile units, tile centre = x+0.5): where the pole for a road tile
+stands — on the sidewalk strip at the edge of the tile, on one side of the street per block, a corner pole at
+intersections. **Every pole-mounted thing (power lines, our street cable, aerial feeders on streets, drops) attaches
+at poleSpot**, so poles never stand in the roadway. The renderer may import `poleSpot`, `powerAt`, `serviceTile`,
+`nodeAccess`, `streetNeighbors`, `isUgCode` from `src/sim/plant.js` (pure functions; it must not mutate state).
+
+**Our street cable** `G.dist: { [tileIndex]: code }` (saved): 1 aerial on power poles, 2 aerial on our own poles
+(street had no power poles), 3 underground in a joint trench (underground-power subdivision), 4 underground in our
+own trench. `G.fdist: { [tileIndex]: 1 }` fiber street cable passed by a fiber hub (visual/layer).
+`building.wired` (saved): the home has a drop. Only wired (or fiber) homes get lines. `building.ug` = underground drop.
+`serviceTile(S, b) → [x, y]`: the street tile its drop comes from. `nodeAccess(S, n) → [x, y]`: street tile
+where cable leaves a node. Our cable connects 4-adjacent (and diagonal-road) dist tiles: use `streetNeighbors`.
+Old saves are migrated on load (wired = had lines; cable laid along streets back to the nodes).
+
+**Wiring**: `sim.act('wire', {ids} | {path})` (path = dragged tiles; homes beside them) plans street cable from the
+nearest point of our network (BFS along streets) plus drops, and queues one *wiring job* project. Cost per tile
+from `DIST` in config.js; the auto rule (`rules.autoConnect = 'auto'`) orders jobs itself with +30%.
+`sim.estimate('wire', …) → {ok, cost, msg, tiles:[[x,y]…] (new street-cable tiles), homes:[ids], dur}` for previews.
+`sim.tutorialTarget() → {id, x, y} | null`: a good first home to wire.
+
+**Projects** run in queue order, one per line crew, and wait for the projects in `p.after` (ids). A cabinet is
+three chained projects: feeder (`kind:'feeder'`) → cabinet (`kind:'cabinet'`) → splice (`kind:'splice'`, the cabinet
+serves its area only once spliced; new unwired homes in its area then get a wiring job). Wiring jobs
+(`kind:'wire'`) carry `steps`: `[0, tileIndex, code]` cable tile, `[1, buildingId, ug]` drop, applied one by one as
+progress passes them (cable appears tile by tile, a home gets dial tone when its drop is done; emits `'wired'`).
+`'projectDone'` is emitted for every finished project.
+
+**`sim.workView()`** (cheap, poll per frame):
+```js
+{ crews: [{ id, kind: 'line'|'repair', projectId, stage /* setup cable trench drop feeder build upgrade splice repair */,
+            stageLabel, label, progress /*0..1*/, x, z /*world*/, heading /*radians, atan2(dz, dx)*/,
+            target: [wx, wz] | null /* what they work on: pole, house, node centre */, targetType, targetId }],
+  plans: [{ projectId, active, auto, tiles: [[x, y, code]…] /* street cable still to build */, drops: [buildingIds], progress }],
+  queued: [{ projectId, label, x, z, kind, blocked }],      // waiting for a free crew (or for an earlier step)
+  idle: { line, repair, depot: {x, z, heading, target} },   // crews with nothing to do park at the first CO
+  rev }                                                    // G._rev.work: plans/queue changed
+```
+New rev counters: `G._rev.plant` (power or street cable or drops changed), `G._rev.work` (projects added/removed/stepped).
+
+**God mode** (`G.god`, `G.godOpts {instant, noDisasters}`; `newGame({god:true})` or `act('god', {op:'enable'})`):
+`act('god', {op})` with op `cash {amount}`, `crews {line, repair}`, `finish`, `repair`, `disaster {kind: quake fire
+flood wind heat psps tower fault}`, `opt {key, value}`, `wireAll`. `sim.fastForward(year, {autopilot, budgetMs})
+→ {done, year}`: call repeatedly (e.g. once per frame) until done; `autopilot` uses `src/sim/autopilot.js` (the same
+scripted engineer as `tools/bot.mjs`) to build on the way, otherwise alerts take their default answer. Emits `'fastforward'`.
+
+**Renderer additions**: `src/render/poles.js` (power poles/lines, street cable, drops, planned routes),
+`src/render/crews.js` (crew trucks + progress bars), `r.worldToScreen(x, y, z) → {x, y} | null`, `r.groundH(x, z)`.
+
 ## Renderer API (`createRenderer(canvas, sim)`)
 ```js
 r.frame(dtSeconds)                     // draw; rebuild instance buffers when G._rev changes

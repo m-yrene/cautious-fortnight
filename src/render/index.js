@@ -13,6 +13,8 @@ import { createOverlays } from './overlays.js';
 import { createCameraController, VIEW_BASE } from './camera.js';
 import { createSky } from './sky.js';
 import { openInterior as openInteriorImpl } from './interior.js';
+import { createPoles } from './poles.js';
+import { createCrews } from './crews.js';
 
 export function createRenderer(canvas, sim) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -52,7 +54,9 @@ export function createRenderer(canvas, sim) {
     const fx = createFX(sim, U, terrain, group, heightOf);
     fx.onShake((v) => camCtl.shake(v));
     const overlays = createOverlays(sim, U, terrain, group, heightOf);
-    world = { group, terrain, buildings, trees, network, particles, fx, overlays, heightOf, map: sim.map };
+    const poles = createPoles(sim, U, terrain, group, { heightOf });
+    const crews = createCrews(sim, U, terrain, group, { heightOf, camera: () => camCtl.camera, pxPerUnit: () => camCtl.pxPerUnit * renderer.getPixelRatio() });
+    world = { group, terrain, buildings, trees, network, particles, fx, overlays, poles, crews, heightOf, map: sim.map };
     last.b = last.n = last.l = -1; last.unlocked = '';
     quality = null;
     const co = sim.state.nodes.find(n => n.type === 'co');
@@ -61,7 +65,7 @@ export function createRenderer(canvas, sim) {
   }
   function disposeWorld() {
     if (!world) return;
-    world.buildings.dispose(); world.trees.dispose(); world.network.dispose();
+    world.buildings.dispose(); world.trees.dispose(); world.network.dispose(); world.poles.dispose(); world.crews.dispose();
     scene.remove(world.group);
     world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
     world = null;
@@ -79,7 +83,7 @@ export function createRenderer(canvas, sim) {
       sky.sun.shadow.normalBias = 0.02;
     }
     if (world) {
-      world.buildings.setShadows(high); world.trees.setShadows(high); world.network.setShadows(high);
+      world.buildings.setShadows(high); world.trees.setShadows(high); world.network.setShadows(high); world.poles.setShadows(high); world.crews.setShadows(high);
       world.terrain.mesh.receiveShadow = high;
     }
     // materials need recompiling when shadow maps toggle
@@ -102,6 +106,7 @@ export function createRenderer(canvas, sim) {
     world.terrain.hazardMesh.visible = layer === 'hazard';
     world.buildings.updateLayer(layer);
     world.network.setLayer(layer);
+    world.poles.setLayer(layer);
     world.fx.forceMarkers();
     last.layerT = 0;
   }
@@ -176,6 +181,9 @@ export function createRenderer(canvas, sim) {
     U.uNight.value = env.night;
     U.uHaze.value.copy(env.haze);
     world.network.setNight(env.night);
+    world.poles.setNight(env.night);
+    world.poles.sync(dt, layer);
+    world.crews.update(dt, time, env);
     // particles
     const paused = G.time.paused || !G.time.speed;
     const simDt = paused ? 0 : dt * G.time.speed;
@@ -270,6 +278,14 @@ export function createRenderer(canvas, sim) {
     },
     closeInterior() { if (interior) { try { interior.close(); } catch (e) { console.error(e); } interior = null; } },
     shake(v) { camCtl.shake(v); },
+    // world (tile units, y up) → client pixel coords, or null when behind the camera
+    worldToScreen(x, y, z) {
+      const v = new THREE.Vector3(x, y, z).project(camCtl.camera);
+      if (v.z > 1) return null;
+      const rc = canvas.getBoundingClientRect();
+      return { x: rc.left + (v.x + 1) / 2 * rc.width, y: rc.top + (1 - v.y) / 2 * rc.height };
+    },
+    groundH(x, z) { return world ? world.terrain.groundH(x, z) : 0; },
     getView() { return camCtl.getView(); },
     setView(v) { camCtl.setView(v); },
     onKey(e) { return camCtl.onKey(e); },

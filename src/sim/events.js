@@ -1,6 +1,6 @@
 // Timeline, disasters (quake, fire, flood, heat/blackouts, wind), warnings, power outages,
 // damage & repairs, cell towers, competitor milestones.
-import { TIMELINE, HAZARD, CREWS, WIRELESS, LINK_TIERS, REGULATION, PRICES, curveAt, CABINETS, TERRAIN } from '../config.js';
+import { TIMELINE, HAZARD, CREWS, WIRELESS, LINK_TIERS, REGULATION, PRICES, curveAt, CABINETS, TERRAIN, TOWER_FIBER_YEAR } from '../config.js';
 import { inRect, clamp, fmtMoney, rectIntersects } from './util.js';
 import { coOf, coToHub, isLive, nodeCenter } from './network.js';
 import { distToPolyline } from './mapgen.js';
@@ -63,9 +63,10 @@ export function repairs(S, dy) {
   let changed = false;
   for (const it of items) {
     if (capacity <= 0) break;
+    it.dmgMax = Math.max(it.dmgMax || 0, it.dmg);
     const d = Math.min(it.dmg, capacity);
     it.dmg -= d; capacity -= d;
-    if (it.dmg <= 1e-6) { it.dmg = 0; it.dmgCause = ''; changed = true; }
+    if (it.dmg <= 1e-6) { it.dmg = 0; it.dmgCause = ''; it.dmgMax = 0; changed = true; }
   }
   // accumulate outage hours for customers that are out
   const hrs = dy * H_PER_YEAR;
@@ -131,6 +132,7 @@ function eraChoices(S, ev) {
 export function rollDisasters(S) {
   const G = S.state, y = G.time.year, rng = S.rng;
   if (G.mode === 'sandbox' && !G.settings.sandboxDisasters) return;
+  if (G.god && G.godOpts && G.godOpts.noDisasters) return;
   const m = Math.floor((y - Math.floor(y)) * 12);
   const pending = G.warnings.length > 0;
   if (pending) return;
@@ -423,7 +425,7 @@ function spawnTower(S) {
     const t = { id: G.nextId++, type: 'tower', x, y, name: `Cell Site ${G.nodes.filter(n => n.type === 'tower').length + 1}`, built: G.time.year, gen: 'AMPS', needMbps: curveAt(WIRELESS.towerBackhaulMbps, G.time.year), backhaul: null, cond: 1, dmg: 0, out: '' };
     G.nodes.push(t);
     S.reindex(); G._rev.network++;
-    S.alert({ kind: 'tower', title: 'A Carrier Wants Backhaul', text: `A wireless carrier built ${t.name} and needs ${t.needMbps.toFixed(1)} Mbit/s of backhaul. You earn monthly revenue for carrying it. (Careful: the same carrier will compete for your callers someday.)`, choices: [{ key: 'tower_build', label: 'Build backhaul from the nearest CO' }, { key: 'ok', label: 'Decline' }], terms: ['Backhaul', 'T1'], focus: { x, y }, nodeId: t.id });
+    S.alert({ kind: 'tower', title: 'A Carrier Wants Backhaul', text: `A wireless carrier built ${t.name} and needs ${t.needMbps.toFixed(1)} Mbit/s of backhaul. You earn monthly revenue for carrying it. (Careful: the same carrier will compete for your callers someday.)`, choices: [{ key: 'tower_build', label: G.time.year < TOWER_FIBER_YEAR ? `Build T1 backhaul from the nearest CO (${Math.min(28, Math.ceil(t.needMbps * 1.15 / 1.5))} × T1)` : 'Build fiber Ethernet backhaul from the nearest CO' }, { key: 'ok', label: 'Decline' }], terms: ['Backhaul', 'T1'], focus: { x, y }, nodeId: t.id });
     return t;
   }
   return null;
@@ -434,4 +436,24 @@ export function removeLink(S, id) {
   G.links = G.links.filter(l => l.id !== id);
   for (const n of G.nodes) { if (n.link === id) { n.link = null; } if (n.backhaul === id) n.backhaul = null; }
   S.reindex(); G._rev.network++;
+}
+
+// God mode: set off a disaster right now (no warning)
+export function godDisaster(S, kind) {
+  const G = S.state, rng = S.rng;
+  switch (kind) {
+    case 'quake': quake(S, 6.2 + rng() * 0.6, 'Earthquake (god mode)!'); return true;
+    case 'fire': fire(S, { text: 'Wildfire (god mode). Santa Ana winds.' }); return true;
+    case 'flood': flood(S, { text: 'Flooding (god mode). The wash runs high.' }); return true;
+    case 'wind': wind(S, { text: 'Windstorm (god mode).' }); return true;
+    case 'heat': heat(S, 'Heat wave (god mode).'); return true;
+    case 'psps': psps(S); return true;
+    case 'tower': return !!spawnTower(S);
+    case 'fault': {
+      const l = G.links.filter(l => !l.constructing)[Math.floor(rng() * G.links.length)] || G.links[0];
+      if (!l) return false;
+      l.dmg = 1; l.dmgCause = 'Cable fault (god mode)'; refreshOutages(S); G._rev.network++; G._rev.layer++; return true;
+    }
+  }
+  return false;
 }
