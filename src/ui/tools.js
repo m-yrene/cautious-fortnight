@@ -2,8 +2,9 @@
 import { h, icon, setText, money, syncList } from './dom.js';
 import { snapPath } from '../sim/util.js';
 
-const ICONS = { inspect: 'inspect', co: 'co', sai: 'sai', dlc: 'dlc', fttn: 'fttn', fdh: 'fdh', link: 'link', rect: 'rect', b_fttp: 'fttp', b_fttn: 'fttn', b_dlc: 'b_dlc', b_ug: 'ug', b_coils: 'coils', b_batt: 'batt', b_ont: 'ont', b_usf: 'usf', demolish: 'demolish' };
+const ICONS = { inspect: 'inspect', wire: 'wire', co: 'co', sai: 'sai', dlc: 'dlc', fttn: 'fttn', fdh: 'fdh', link: 'link', rect: 'rect', b_fttp: 'fttp', b_fttn: 'fttn', b_dlc: 'b_dlc', b_ug: 'ug', b_coils: 'coils', b_batt: 'batt', b_ont: 'ont', b_usf: 'usf', demolish: 'demolish' };
 const GROUPS = ['Select', 'Build', 'Cable', 'Brush', 'Edit'];
+const KEYS = { inspect: 'I', wire: 'L' };
 const SHORT = { sai: 'Cross-Connect', dlc: 'Loop Carrier (DLC)', fttn: 'FTTN Node', fdh: 'Fiber Hub (PON)' };
 const footOf = n => n && n.type === 'co' ? 2 : 1;
 const centerOf = n => { const f = footOf(n); return [Math.round(n.x + f / 2 - 0.5), Math.round(n.y + f / 2 - 0.5)]; };
@@ -42,7 +43,7 @@ export function createTools(ui) {
         b.setAttribute('aria-disabled', it.unlocked ? 'false' : 'true'); // not `disabled`: keep the "why" tooltip hoverable
         b.classList.toggle('on', tool && tool.id === it.id);
         setText(b.children[2], it.cost ? money(it.cost) : '');
-        b.dataset.tip = `${it.label}${it.id === 'inspect' ? ' (I)' : ''}\n${it.unlocked ? it.desc : 'Locked: ' + (it.why || 'not yet available') + '. ' + it.desc}`;
+        b.dataset.tip = `${it.label}${KEYS[it.id] ? ` (${KEYS[it.id]})` : ''}\n${it.unlocked ? it.desc : 'Locked: ' + (it.why || 'not yet available') + '. ' + it.desc}`;
         b.setAttribute('aria-label', it.label);
       });
     }
@@ -72,7 +73,7 @@ export function createTools(ui) {
   function cancel() {
     // Esc: first cancel an in-progress gesture, then drop the tool. Returns true if it did something.
     if (!tool || tool.tool === 'inspect') return false;
-    if ((tool.tool === 'link' && st.a) || st.drag) { st = {}; R('setPreview', null); mouse.dirty = true; return true; }
+    if ((tool.tool === 'link' && st.a) || st.drag || st.wd) { st = {}; R('setPreview', null); mouse.dirty = true; return true; }
     setTool('inspect');
     return true;
   }
@@ -109,11 +110,19 @@ export function createTools(ui) {
   const mouse = { x: 0, y: 0, over: false, dirty: false, down: null };
   const canvas = ui.canvas;
   canvas.addEventListener('pointermove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.over = true; mouse.dirty = true; });
-  canvas.addEventListener('pointerleave', () => { mouse.over = false; tipEl.hidden = true; if (!st.drag) R('setPreview', null); });
+  canvas.addEventListener('pointerleave', () => { mouse.over = false; tipEl.hidden = true; if (!st.drag && !st.wd) { R('setPreview', null); st.key = null; st.wKey = null; } });
   canvas.addEventListener('pointerdown', e => {
     if (ui.blocked()) return;
     mouse.down = { x: e.clientX, y: e.clientY, b: e.button, t: performance.now() };
     if (e.button !== 0 || !tool) return;
+    if (tool.tool === 'wire') {
+      // press: maybe a click on a home, maybe the start of a drag along a street (decided on move)
+      const p = pick(e.clientX, e.clientY);
+      if (!p) return;
+      st.wd = { cx: e.clientX, cy: e.clientY, a: [p.x, p.y], verts: [[p.x, p.y]], cur: [p.x, p.y], dragging: false };
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      return;
+    }
     if (tool.tool === 'rect' || tool.tool === 'brush') {
       const p = pick(e.clientX, e.clientY);
       if (!p) return;
@@ -132,6 +141,7 @@ export function createTools(ui) {
     const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
     if (d.b === 2) { if (moved < 5 && tool && tool.tool === 'link' && st.a) { st = {}; R('setPreview', null); ui.toast('Cable cancelled', 'info'); } return; }
     if (d.b !== 0 || !tool) return;
+    if (tool.tool === 'wire' && st.wd) { finishWire(e.clientX, e.clientY); return; }
     if (st.drag) { finishDrag(); return; }
     if (moved > 5) return; // that was a camera drag
     click(e.clientX, e.clientY);
@@ -200,6 +210,51 @@ export function createTools(ui) {
     if (ay > ax * 2) return [from[0], to[1]];
     const d = Math.round((ax + ay) / 2);
     return [from[0] + Math.sign(dx) * d, from[1] + Math.sign(dy) * d];
+  }
+
+  // ---------- wire tool ----------
+  // A click wires the home under the cursor; a press-and-drag collects the street tiles under the drag
+  // (tile-snapped, 45°/90° runs with automatic bends) and wires every home beside them.
+  function wirePath(wd) {
+    const out = [];
+    for (const v of [...wd.verts, wd.cur]) { const l = out[out.length - 1]; if (!l || l[0] !== v[0] || l[1] !== v[1]) out.push(v); }
+    return out;
+  }
+  function wireDragTo(p) {
+    const wd = st.wd;
+    const last = wd.verts[wd.verts.length - 1];
+    const s = snap45(last, [p.x, p.y]);
+    // the cursor left the current straight run by 2+ tiles: bend at the last on-line point
+    if (Math.max(Math.abs(s[0] - p.x), Math.abs(s[1] - p.y)) >= 2 && (wd.cur[0] !== last[0] || wd.cur[1] !== last[1])) {
+      wd.verts.push(wd.cur);
+      wd.cur = snap45(wd.cur, [p.x, p.y]);
+    } else wd.cur = s;
+    if (wd.verts.length > 24) wd.verts.splice(1, wd.verts.length - 24);
+  }
+  // estimates plan a BFS along the streets: only when the target changed, and at most every 80 ms
+  function wireEstimate(key, args, force) {
+    const now = performance.now();
+    if (st.wKey === key && !force) return;
+    if (!force && now - (st.wT || 0) < 80) { st.wPending = true; return; }
+    st.wKey = key; st.wT = now; st.wPending = false;
+    st.est = args ? sim.estimate('wire', args) : null;
+    const e = st.est;
+    R('setPreview', e && (e.ok || (e.tiles && e.tiles.length)) ? { wire: { tiles: e.tiles || [], homes: e.homes || [] }, ok: !!e.ok, label: e.ok ? money(e.cost) : '' } : null);
+  }
+  function finishWire(cx, cy) {
+    const wd = st.wd;
+    let args = null;
+    if (wd.dragging) args = { path: wirePath(wd) };
+    else {
+      const p = pick(cx, cy);
+      if (p && p.building) args = { ids: [p.building.id] };
+      else if (p) args = { path: [[p.x, p.y]] };
+    }
+    st = {}; R('setPreview', null); mouse.dirty = true;
+    if (!args) return;
+    const r = sim.act('wire', args);
+    ui.result(r, r.cost);
+    if (r.ok) ui.refreshInspector(true);
   }
 
   function finishDrag() {
@@ -288,6 +343,26 @@ export function createTools(ui) {
         R('setPreview', { rect: (st.est && st.est.rect) || rect, ok: !!(st.est && st.est.ok), label: tool.label });
       }
       showTip(tool.label, st.est);
+    } else if (t === 'wire') {
+      const wd = st.wd;
+      if (wd && !wd.dragging && Math.hypot(mouse.x - wd.cx, mouse.y - wd.cy) > 6) wd.dragging = true;
+      if (wd && wd.dragging) {
+        wireDragTo(p);
+        const path = wirePath(wd);
+        wireEstimate('p' + JSON.stringify(path), { path });
+        const n = st.est && st.est.homes ? st.est.homes.length : 0;
+        showTip(n ? `Wire ${n} home${n > 1 ? 's' : ''} along this street` : 'Drag along a street', st.est && (st.est.ok || n) ? st.est : null, st.est && !st.est.ok ? st.est.msg : 'Release to order the job · Esc cancels');
+        return;
+      }
+      if (p.building) {
+        wireEstimate('b' + p.building.id, { ids: [p.building.id] });
+        showTip('Wire this ' + (p.building.biz ? 'building' : 'home'), st.est);
+      } else {
+        wireEstimate('t' + p.x + ',' + p.y, { path: [[p.x, p.y]] });
+        const ok = st.est && st.est.ok;
+        showTip('Wire Homes', ok ? st.est : null, ok ? '' : 'Click a home, or press and drag along a street to wire every home beside it');
+        if (!ok) R('setPreview', null);
+      }
     } else if (t === 'demolish') {
       const target = p.node || p.link;
       const key = target ? 'd' + target.id : 'none';
@@ -304,6 +379,7 @@ export function createTools(ui) {
     el, refreshMenu, setTool, cancel,
     get tool() { return tool; },
     frame() {
+      if (st.wPending && performance.now() - (st.wT || 0) >= 80) mouse.dirty = true; // a throttled wire estimate is due
       if (mouse.dirty) { mouse.dirty = false; hover(); }
     },
     poke() { if (mouse.over && tool && tool.tool !== 'inspect') mouse.dirty = true; },
