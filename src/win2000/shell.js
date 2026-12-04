@@ -1,6 +1,8 @@
 // Windows 2000 shell for Party Line: desktop, window chrome, menu bar, Start menu, message
 // boxes, status bar and taskbar tray. Shell-only behavior: it drives the game through the same
 // Sim/UI/Renderer calls the standard edition's buttons use, and never changes game rules.
+import { speedSteps, monthDial } from '../ui/dom.js';
+
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -10,14 +12,19 @@ export function installShell(api) {
   const main = $('mainwin'), client = $('client');
 
   // ---------------- message boxes ----------------
+  // Modal over the game: while one is open no key reaches the game or the shell's accelerators
+  // (so F2 cannot stack a second box), and the backdrop takes every click.
+  let dialogs = 0;
   function msgBox({ title = 'Party Line', icon = 'info', html, buttons = [{ label: 'OK', def: true }], width }) {
     closeMenus();
+    dialogs++;
     const back = document.createElement('div'); back.className = 'w2back';
     const d = document.createElement('div'); d.className = 'window active w2dlg'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', title);
     if (width) d.style.maxWidth = d.style.width = width + 'px';
     d.innerHTML = `<div class="titlebar"><span class="ttext">${esc(title)}</span><span class="tbtns"><button class="tb close" aria-label="Close"></button></span></div>
       <div class="dbody"><div class="dicon32 ${icon}"></div><div class="dtext">${html}</div></div><div class="dbtns"></div>`;
-    const done = (b) => { back.remove(); d.remove(); document.removeEventListener('keydown', onKey, true); if (b && b.action) b.action(); };
+    let closed = false;
+    const done = (b) => { if (closed) return; closed = true; dialogs--; back.remove(); d.remove(); document.removeEventListener('keydown', onKey, true); if (b && b.action) b.action(); };
     const bar = d.querySelector('.dbtns');
     for (const b of buttons) {
       const el = document.createElement('button'); el.className = 'pb' + (b.def ? ' def' : ''); el.textContent = b.label;
@@ -26,8 +33,15 @@ export function installShell(api) {
     const cancel = buttons.find(b => b.cancel) || buttons[buttons.length - 1];
     d.querySelector('.tb.close').onclick = () => done(cancel);
     function onKey(e) {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(cancel); }
-      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); done(buttons.find(b => b.def) || buttons[0]); }
+      e.stopPropagation(); // the game underneath never sees a key while the box is up
+      if (e.key === 'Escape') { e.preventDefault(); done(cancel); }
+      else if (e.key === 'Enter') { e.preventDefault(); done(buttons.find(b => b.el === document.activeElement) || buttons.find(b => b.def) || buttons[0]); }
+      else if (e.key === 'Tab' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        // keep focus inside the box
+        e.preventDefault();
+        const els = buttons.map(b => b.el), i = els.indexOf(document.activeElement), back_ = e.shiftKey || e.key === 'ArrowLeft';
+        els[((i < 0 ? 0 : i) + (back_ ? els.length - 1 : 1)) % els.length].focus();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') e.preventDefault(); // not the browser's Save Page
     }
     document.addEventListener('keydown', onKey, true);
     back.onmousedown = e => { e.preventDefault(); d.animate?.([{ filter: 'brightness(1)' }, { filter: 'brightness(1.4)' }, { filter: 'brightness(1)' }], { duration: 160, iterations: 2 }); };
@@ -47,19 +61,27 @@ export function installShell(api) {
   });
   const titleOpen = () => !!document.querySelector('.pl-ui .title:not([hidden])');
   const gameLive = () => !!sim.state && !titleOpen();
-  const newGame = () => msgBox({
+  // speed and pause go through the same UI call as the standard buttons, and not while a required
+  // decision card, a confirm box or a god-mode fast-forward holds the game
+  const canControl = () => gameLive() && !(U.blocked && U.blocked());
+  // on the title screen there is no game to save or leave: New Game just points at the title's button
+  const toTitleNew = () => { setHidden(false); const b = [...document.querySelectorAll('.pl-ui .title .btn-primary')][0]; if (b) b.focus(); };
+  const newGame = () => titleOpen() ? toTitleNew() : msgBox({
     title: 'Party Line', icon: 'ask',
     html: '<b>Start a new game?</b>Your current game is saved first, and you can continue it from the title screen.',
     buttons: [{ label: 'Yes', def: true, action: () => { U.saveGame(false); U.showTitle(); } }, { label: 'No', cancel: true }],
   });
-  const closeGame = () => msgBox({
+  const closeGame = () => titleOpen() ? msgBox({
+    title: 'Party Line', icon: 'info',
+    html: '<b>Party Line is at the title screen.</b>Start a new game or continue your saved one. There is nothing to close.',
+  }) : msgBox({
     title: 'Party Line', icon: 'warn',
     html: '<b>Close Party Line?</b>Your game is saved first. Closing returns you to the title screen.',
     buttons: [{ label: 'Yes', action: () => { U.saveGame(false); U.showTitle(); } }, { label: 'No', def: true, cancel: true }],
   });
 
   // ---------------- window: activate, minimize, maximize, move ----------------
-  let wasRunning = false;
+  let wasRunning = false, wasState = null;
   const setActive = on => main.classList.toggle('active', on);
   main.addEventListener('mousedown', () => setActive(true), true);
   $('desk').addEventListener('mousedown', e => { if (e.target === $('desk')) setActive(false); });
@@ -67,8 +89,12 @@ export function installShell(api) {
     if (h === main.classList.contains('hidden')) return;
     main.classList.toggle('hidden', h);
     $('task-main').classList.toggle('on', !h);
-    if (h) { wasRunning = sim.state && !sim.state.time.paused; if (wasRunning) sim.state.time.paused = true; setActive(false); }
-    else { if (wasRunning && sim.state) sim.state.time.paused = false; wasRunning = false; setActive(true); requestAnimationFrame(() => renderer.resize()); }
+    if (h) { wasRunning = !!sim.state && !sim.state.time.paused && gameLive(); if (wasRunning) { wasState = sim.state; sim.state.time.paused = true; } setActive(false); }
+    else {
+      // resume only the same game, still live, with nothing (title, card, dialog) in front of it
+      if (wasRunning && sim.state === wasState && canControl() && !dialogs && sim.state.time.paused) sim.state.time.paused = false;
+      wasRunning = false; wasState = null; setActive(true); requestAnimationFrame(() => renderer.resize());
+    }
   }
   $('main-min').onclick = () => setHidden(true);
   $('task-main').onclick = () => main.classList.contains('hidden') ? setHidden(false) : (main.classList.contains('active') ? setHidden(true) : setActive(true));
@@ -106,15 +132,17 @@ export function installShell(api) {
     if (U.panelId !== id) U.togglePanel(id);
   };
   const firstCO = () => sim.state && sim.state.nodes.find(n => n.type === 'co' && !n.constructing);
-  const speedItems = () => { const t = sim.state.time; return [[1, 'Normal (1×)', 'Z'], [3, 'Fast (3×)', 'X'], [9, 'Fastest (9×)', 'C']].map(([v, l, k]) => item(l, () => U.setSpeed(v), { radio: true, checked: !t.paused && t.speed === v, acc: k, disabled: !gameLive() })); };
+  // one entry per speed in config SPEEDS (a 4th speed appears on its own)
+  const speedName = (i, n) => i === 0 ? 'Normal' : i === n - 1 ? 'Fastest' : i === 1 ? 'Fast' : 'Faster';
+  const speedItems = () => { const t = sim.state.time, st = speedSteps(); return st.map((s, i) => item(`${speedName(i, st.length)} (${s.label})`, () => U.setSpeed(s.v), { radio: true, checked: !t.paused && t.speed === s.v, acc: s.key, disabled: !canControl() })); };
   const LAYERS = [['none', 'Normal'], ['copper', 'Copper'], ['fiber', 'Fiber/Backhaul'], ['power', 'Power/Battery'], ['sat', 'Satisfaction'], ['traffic', 'Traffic Load'], ['hazard', 'Hazards']];
   const MENUS = {
     file: () => [item('New Game…', newGame, { acc: 'F2' }), item('Save Game', () => U.saveGame(true), { acc: 'Ctrl+S', disabled: !gameLive() }),
       item('Export Save…', () => U.exportSave(), { disabled: !gameLive() }), '-', item('Exit', closeGame, { acc: 'Alt+F4' })],
-    game: () => [item(sim.state.time.paused ? 'Resume' : 'Pause', () => sim.togglePause(), { acc: 'Space', disabled: !gameLive() }), '-', ...speedItems(), '-',
+    game: () => [item(sim.state.time.paused ? 'Resume' : 'Pause', () => U.setSpeed(0), { acc: 'Space', disabled: !canControl() }), '-', ...speedItems(), '-',
       item(`Inside ${firstCO() ? firstCO().name : 'the CO'}…`, () => { const c = firstCO(); if (c) U.openInterior(c.id, c.name); }, { disabled: !firstCO() || !gameLive() }),
       item('Go to Main Street CO', () => { const c = firstCO(); if (c) { U.select({ type: 'node', id: c.id }); U.focus(c.x + 0.5, c.y + 0.5, 1.3); } }, { disabled: !firstCO() || !gameLive() }), '-',
-      item('God Mode…', () => { setHidden(false); U.god && U.god.toggle(true); }, { acc: 'Ctrl+Shift+G', checked: !!sim.state.god, disabled: !gameLive() || !U.god })],
+      item('God Mode…', () => { setHidden(false); U.god && U.god.toggle(true); }, { acc: 'Ctrl+Shift+G', checked: !!sim.state.god, disabled: !gameLive() || !U.god || !!U.busy })],
     view: () => {
       const s = sim.state.settings, cur = renderer.layer || 'none';
       return [...LAYERS.map(([id, l], i) => item(l + ' Layer', () => api.ui.setLayer(id), { radio: true, checked: cur === id, acc: String(i + 1) })), '-',
@@ -157,10 +185,28 @@ export function installShell(api) {
     b.addEventListener('mouseenter', () => { if (openMenu && openMenu !== 'start' && openMenu !== b.dataset.menu) showMenu(b.dataset.menu, b); });
   }
   $('startbtn').addEventListener('click', e => { e.stopPropagation(); openMenu === 'start' ? closeMenus() : showMenu('start', $('startbtn'), true); });
+  let swallowClick = false;
+  addEventListener('pointerdown', e => {
+    swallowClick = false;
+    if (!openMenu || e.target.closest('.menu,.menubar,.startbtn')) return;
+    closeMenus(); swallowClick = true;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+  addEventListener('click', e => { if (swallowClick) { swallowClick = false; e.preventDefault(); e.stopPropagation(); } }, true);
   addEventListener('mousedown', e => { if (openMenu && !e.target.closest('.menu,.menubar,.startbtn')) closeMenus(); }, true);
 
-  // keyboard: menus and shell accelerators; the game's own keys keep working underneath
+  // keyboard: menus and shell accelerators; the game's own keys keep working underneath, except while
+  // a message box is up (it takes every key itself) or a menu is open (the menu takes every key).
+  // The Start menu opens on a bare Windows key press-and-release, not on Cmd/Win shortcuts.
+  let metaAlone = false;
+  addEventListener('keyup', e => {
+    if (e.key === 'Meta' && metaAlone && !dialogs && !openMenu) showMenu('start', $('startbtn'), true);
+    if (e.key === 'Meta') metaAlone = false;
+  }, true);
+  addEventListener('blur', () => { metaAlone = false; });
   addEventListener('keydown', e => {
+    metaAlone = e.key === 'Meta' && !e.repeat && !e.ctrlKey && !e.altKey && !e.shiftKey;
+    if (dialogs) return;
     const typing = e.target.closest && e.target.closest('input,textarea,select');
     if (openMenu) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); const a = menuAnchor; closeMenus(); a && a.focus(); return; }
@@ -178,7 +224,7 @@ export function installShell(api) {
     }
     if (e.key === 'F2') { e.preventDefault(); newGame(); }
     else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); if (gameLive()) U.saveGame(true); }
-    else if (e.key === 'Meta' || (e.ctrlKey && e.key === 'Escape')) { showMenu('start', $('startbtn'), true); }
+    else if (e.ctrlKey && e.key === 'Escape') { e.preventDefault(); showMenu('start', $('startbtn'), true); }
   }, true);
 
   // ---------------- desktop icons ----------------
@@ -194,7 +240,8 @@ export function installShell(api) {
   let lastNews = 'Ready';
   sim.on('news', n => { lastNews = n.text; });
   sim.on('loaded', () => { lastNews = 'Ready'; });
-  const fmtHour = h => { const hh = Math.floor(h) % 24, mm = Math.floor((h - Math.floor(h)) * 60 / 15) * 15; return `${(hh + 11) % 12 + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`; };
+  const clock = $('clock'), clockDial = document.createElement('i'), clockText = document.createElement('span');
+  clockDial.className = 'mdial'; clock.replaceChildren(clockDial, clockText);
   const money = v => (v < 0 ? '-' : '') + '$' + (Math.abs(v) >= 1e6 ? (Math.abs(v) / 1e6).toFixed(2) + 'M' : Math.round(Math.abs(v) / 1e3) + 'k');
   function tick() {
     if (!sim.state) return;
@@ -205,8 +252,10 @@ export function installShell(api) {
     $('sb-rel').textContent = `Reliability ${s.availText} (${s.grade})`;
     $('sb-speed').textContent = s.paused ? 'Paused' : `Speed ${s.speed}×`;
     $('ttext').textContent = live ? `Party Line: Traffic Engineer - ${s.era}` : 'Party Line: Traffic Engineer';
-    $('clock').textContent = fmtHour(sim.visualHour ? sim.state.time.hour : 0);
-    $('clock').title = s.dateLabel;
+    const md = monthDial(s.year);
+    if (clockText.textContent !== md.label) clockText.textContent = md.label;
+    clockDial.style.setProperty('--p', Math.round(md.frac * 360) + 'deg');
+    clock.title = md.tip;
     const out = sim.state._outLines || 0;
     const net = $('tray-net'); net.classList.toggle('x', out > 0);
     net.title = out > 0 ? `Network: ${out.toLocaleString()} lines out of service` : 'Network: all lines in service';

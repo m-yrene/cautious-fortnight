@@ -125,7 +125,11 @@ export function createTutorial(ui) {
       const pct = h('span.coach-pct.mono');
       extra.append(list, h('div.coach-prog', bar, pct));
       extra.hidden = false;
-      btns.append(btn('Follow the crew', () => { follow = { x: NaN, z: NaN, stage: '' }; T.nofollow = false; }), skipBtn());
+      // a real toggle: the camera follows the truck until switched off (and back on)
+      const fb = btn('', () => { T.nofollow = !T.nofollow; follow = { x: NaN, z: NaN, stage: '' }; save(); label(); });
+      const label = () => { setText(fb, T.nofollow ? 'Follow the crew' : 'Stop following'); fb.setAttribute('aria-pressed', T.nofollow ? 'false' : 'true'); };
+      label();
+      btns.append(fb, skipBtn());
     } else if (step === 'dialtone') {
       setText(title, 'Dial tone!');
       setText(text, `The drop is in and ${b && b.biz ? 'the business' : 'the family'} can make calls: one more line in service, one more monthly bill. Homes beside a street that already carries your cable only need a drop, so they are cheaper and faster.`);
@@ -157,8 +161,9 @@ export function createTutorial(ui) {
   }
 
   // ---------- events ----------
+  // only the player's own actions count: a god-mode fast-forward's autopilot also acts through sim.act
   sim.on('acted', ({ name, args, r }) => {
-    if (!T || name !== 'wire' || !r || !r.ok) return;
+    if (!T || ui.busy || name !== 'wire' || !r || !r.ok) return;
     if (T.step === 'intro' || T.step === 'tool' || T.step === 'click') {
       // accept any wiring job; follow the home we pointed at if it is in it
       const homes = (sim.state.projects.find(p => p.id === r.id) || {}).homes || (args.ids || []);
@@ -172,10 +177,10 @@ export function createTutorial(ui) {
     }
   });
   sim.on('wired', ({ id }) => {
-    if (T && T.step === 'watch' && id === T.target) { go('dialtone'); }
+    if (T && !ui.busy && T.step === 'watch' && id === T.target) { go('dialtone'); }
   });
   sim.on('projectDone', p => {
-    if (T && T.step === 'watch' && p && p.id === T.job) go('dialtone');
+    if (T && !ui.busy && T.step === 'watch' && p && p.id === T.job) go('dialtone');
   });
 
   // ---------- per frame ----------
@@ -245,6 +250,8 @@ export function createTutorial(ui) {
       if (!T) { el.hidden = true; ring.hidden = true; setGlow(null); }
     },
     hide() { T = null; built = null; el.hidden = true; ring.hidden = true; setGlow(null); },
+    // end it for good (saved in flags.tutorial), without the skip toast: e.g. a god-mode jump
+    end(value = 'skipped') { if (T) finish(value); },
     skip,
     frame,
   };

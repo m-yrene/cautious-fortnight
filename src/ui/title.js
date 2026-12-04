@@ -1,6 +1,7 @@
 // Title screen: New Game (seed + sandbox), Continue, How to Play.
 import { h, icon } from './dom.js';
 import { howToPlay } from './panels.js';
+import { VERSION } from '../config.js';
 
 const A = ['orange', 'citrus', 'mesa', 'arroyo', 'canyon', 'mission', 'palm', 'vista', 'rancho', 'laurel', 'jacaranda', 'sycamore', 'foothill', 'sunset'];
 const B = ['grove', 'heights', 'valley', 'park', 'hills', 'gardens', 'ranch', 'springs', 'terrace', 'acres', 'flats', 'knolls'];
@@ -17,7 +18,39 @@ export function createTitle(ui) {
   const sandbox = h('input', { type: 'checkbox', id: 'pl-sandbox', checked: !!opts.sandbox, onchange: () => remember() });
   const tutorial = h('input', { type: 'checkbox', id: 'pl-tutorial', checked: opts.tutorial !== false, onchange: () => remember() });
   const god = h('input', { type: 'checkbox', id: 'pl-god', checked: !!opts.god, onchange: () => remember() });
-  const btnNew = h('button.btn.btn-primary.btn-big', { onclick: () => ui.startNew(seed.value.trim() || randomSeed(), sandbox.checked ? 'sandbox' : 'normal', { god: god.checked, tutorial: tutorial.checked }) }, 'New Game');
+  const startNew = () => ui.startNew(seed.value.trim() || randomSeed(), sandbox.checked ? 'sandbox' : 'normal', { god: god.checked, tutorial: tutorial.checked });
+  // New Game replaces the only save slot: ask first when there is a game to lose
+  const btnNew = h('button.btn.btn-primary.btn-big', { onclick: () => { if (saveInfo.ok) askReplace(); else startNew(); } }, 'New Game');
+  const askText = h('span');
+  const btnReplace = h('button.btn.btn-danger.btn-small', { onclick: () => { askRow.hidden = true; startNew(); } }, 'Start new game');
+  const askRow = h('div.title-ask', { role: 'alert' }, askText, h('div.btn-row', h('button.btn.btn-ghost.btn-small', { onclick: () => cancelAsk() }, 'Cancel'), btnReplace));
+  askRow.hidden = true;
+  const noteEl = h('p.title-note', { role: 'status' });
+  noteEl.hidden = true;
+  let saveInfo = { ok: false };
+  function askReplace() {
+    askText.textContent = `This replaces your saved game${saveInfo.year ? ` (${saveInfo.year}${saveInfo.seed ? ', ' + saveInfo.seed : ''})` : ''}. Start a new game anyway?`;
+    askRow.hidden = false;
+    setTimeout(() => btnReplace.focus({ preventScroll: true }), 20);
+  }
+  function cancelAsk() { if (askRow.hidden) return false; askRow.hidden = true; btnNew.focus({ preventScroll: true }); return true; }
+  function note(msg, tone) {
+    noteEl.textContent = msg || '';
+    noteEl.className = 'title-note' + (tone ? ' tone-' + tone : '');
+    noteEl.hidden = !msg;
+  }
+  // a quick look at the save slot (no full load): its year, seed and whether this version can read it
+  function peekSave() {
+    let save = null;
+    try { save = localStorage.getItem('partyline.save'); } catch (e) { save = null; }
+    if (!save) return { ok: false };
+    const head = save.slice(0, 4000);
+    const v = /^\{"version":(\d+)/.exec(head);
+    const m = /"time":\{"year":([0-9.]+)/.exec(head) || /"time":\{"year":([0-9.]+)/.exec(save);
+    const sm = /"seed":"([^"]*)"/.exec(save.slice(0, 400));
+    if (!v || +v[1] !== VERSION || !m) return { ok: false, stale: true };
+    return { ok: true, year: Math.floor(+m[1]), seed: sm ? sm[1] : '' };
+  }
   const contInfo = h('span.cont-info');
   const btnCont = h('button.btn.btn-big', { onclick: () => ui.continueGame() }, 'Continue', contInfo);
   const btnHelp = h('button.btn.btn-ghost.btn-big', { onclick: () => toggleHelp() }, icon('help'), 'How to Play');
@@ -35,34 +68,39 @@ export function createTitle(ui) {
         h('label.check', sandbox, h('span', { text: 'Sandbox ' }), h('span.muted', { text: '(no fines, money tap)' })),
         h('label.check', { tip: 'God mode (testing)\nJump to any era, add money and crews, trigger disasters. Ctrl+Shift+G in game.' }, god, h('span', { text: 'God mode ' }), h('span.muted', { text: '(testing)' })))),
     h('div.title-btns', btnNew, btnCont, btnHelp),
+    askRow, noteEl,
     h('div.title-foot', h('span', { text: 'Press ' }), h('kbd', { text: 'H' }), h('span', { text: ' in game for controls · ' }), h('kbd', { text: 'Space' }), h('span', { text: ' pauses' })));
   seed.id = 'pl-seed';
   seed.addEventListener('keydown', e => { if (e.key === 'Enter') btnNew.click(); });
   const el = h('div.title', h('div.title-bg'), card, help);
   el.hidden = true;
   ui.root.appendChild(el);
+  // bad: the save failed to load (damaged): stop offering it, and New Game need not ask
+  function refresh(bad) {
+    saveInfo = bad ? { ok: false, stale: true, bad: true } : peekSave();
+    btnCont.disabled = !saveInfo.ok;
+    contInfo.textContent = saveInfo.ok ? ` · ${saveInfo.year}` : '';
+    btnCont.dataset.tip = saveInfo.ok ? `Continue your saved game${saveInfo.seed ? `\nMap seed: ${saveInfo.seed}` : ''}`
+      : saveInfo.stale ? 'Your saved game is from an older version of Party Line and can\'t be continued.' : 'No saved game yet';
+    if (saveInfo.stale && !bad) note('Your saved game is from an older version of Party Line (or damaged) and can\'t be continued. A new game will replace it.', 'warn');
+  }
   function toggleHelp(on) { help.hidden = on === undefined ? !help.hidden : !on; card.classList.toggle('dim', !help.hidden); }
 
   return {
     el,
     get open() { return !el.hidden; },
     show() {
-      let save = null;
-      try { save = localStorage.getItem('partyline.save'); } catch (e) { save = null; }
-      btnCont.disabled = !save;
-      contInfo.textContent = '';
-      if (save) {
-        const m = /"year":\s*([0-9.]+)/.exec(save.slice(0, 4000)) || /"time":\{"year":([0-9.]+)/.exec(save);
-        const sm = /"seed":"([^"]*)"/.exec(save.slice(0, 400));
-        if (m) contInfo.textContent = ` · ${Math.floor(+m[1])}`;
-        btnCont.dataset.tip = sm ? `Continue your saved game\nMap seed: ${sm[1]}` : 'Continue your saved game';
-      }
+      note('');
+      askRow.hidden = true;
+      refresh();
       toggleHelp(false);
       el.hidden = false;
-      setTimeout(() => (save ? btnCont : btnNew).focus({ preventScroll: true }), 30);
+      setTimeout(() => (saveInfo.ok ? btnCont : btnNew).focus({ preventScroll: true }), 30);
     },
+    refresh,
+    note,
     hide() { el.hidden = true; },
     toggleGod() { god.checked = !god.checked; remember(); },
-    escape() { if (!help.hidden) { toggleHelp(false); return true; } return false; },
+    escape() { if (!help.hidden) { toggleHelp(false); return true; } return cancelAsk(); },
   };
 }

@@ -56,9 +56,11 @@ export function createTools(ui) {
   const tipTitle = h('div.ct-title'), tipCost = h('div.ct-cost'), tipMsg = h('div.ct-msg');
   tipEl.append(tipTitle, tipCost, tipMsg);
 
-  function setTool(item) {
+  // keep: select the tool even if it is already active (a toolbar click on the active tool toggles it off)
+  function setTool(item, keep) {
     if (typeof item === 'string') item = menu.find(m => m.id === item) || sim.buildMenu().find(m => m.id === item);
     if (!item) return;
+    if (tool && tool.id === item.id && keep) { if (tool.tool === 'rect' && !rectTarget()) ui.toast('Select a CO or cabinet first, then drag its new serving area.', 'info'); return; }
     if (tool && tool.id === item.id && item.id !== 'inspect') item = menu.find(m => m.id === 'inspect');
     tool = item; st = {};
     R('setPreview', null);
@@ -137,7 +139,8 @@ export function createTools(ui) {
   });
   canvas.addEventListener('pointerup', e => {
     const d = mouse.down; mouse.down = null;
-    if (!d || ui.blocked()) return;
+    if (!d) return;
+    if (ui.blocked()) { dropGesture(); return; }
     const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
     if (d.b === 2) { if (moved < 5 && tool && tool.tool === 'link' && st.a) { st = {}; R('setPreview', null); ui.toast('Cable cancelled', 'info'); } return; }
     if (d.b !== 0 || !tool) return;
@@ -279,6 +282,17 @@ export function createTools(ui) {
     return tool.action === 'usfBid' ? sim.estimate('usfBid', { rect }) : sim.estimate('brush', { rect, order: tool.args.order });
   }
 
+  // A modal (alert card, confirm, fast-forward) opened mid-gesture: drop the wire/brush/rect drag so
+  // no phantom drag keeps following the cursor afterwards. The two-click cable tool keeps its start.
+  function dropGesture() {
+    mouse.down = null;
+    if (!st.drag && !st.wd) return;
+    st.drag = null; st.wd = null; st.key = null; st.wKey = null; st.est = null; st.wPending = false;
+    R('setPreview', null);
+    tipEl.hidden = true;
+    mouse.dirty = true;
+  }
+
   // ---------- hover / preview (once per frame at most) ----------
   function showTip(title, est, extra) {
     tipEl.hidden = false;
@@ -379,6 +393,7 @@ export function createTools(ui) {
     el, refreshMenu, setTool, cancel,
     get tool() { return tool; },
     frame() {
+      if ((st.drag || st.wd || mouse.down) && ui.blocked()) dropGesture();
       if (st.wPending && performance.now() - (st.wT || 0) >= 80) mouse.dirty = true; // a throttled wire estimate is due
       if (mouse.dirty) { mouse.dirty = false; hover(); }
     },

@@ -79,6 +79,8 @@ export function createGod(ui) {
     year = Math.max(1984, Math.min(2025.99, year));
     if (year <= now + 0.005) { ui.toast(`Already past ${Math.floor(year)}. Jumps only go forward (start a new game to go back).`, 'warn', 4500); return; }
     if (!G().god) sim.act('god', { op: 'enable', value: true });
+    // a jump ends the first-game tutorial for good (the autopilot's wiring is not the player's)
+    if (ui.tutorial && ui.tutorial.active) ui.tutorial.end('skipped');
     ff = { from: now, to: year, autopilot: autopilot.checked, t0: performance.now() };
     sim.state.time.paused = true;
     ui.busy = true;
