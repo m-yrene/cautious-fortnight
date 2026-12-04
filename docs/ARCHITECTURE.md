@@ -67,11 +67,15 @@ Road connectivity is implied by neighbours (8-neighbourhood; diagonal arterials 
 ```js
 G = {
   version, seed, mode: 'normal'|'sandbox',
-  time: { year: 1984.0, hour: 7.0, day: 0, speed: 1, paused: false },
+  time: { year, hour: 7.0, day: 0, speed: 1, paused: false, clock: 2 },
+     // one day = one month: day is the month index since Jan 1984, hour the time of day (steps of SIM_STEP_HOURS).
+     // year = START_YEAR + (day + hour/24) / 12 (derived, never accumulated): month boundaries are midnight.
+     // A month is DAY_SECONDS_1X = 60 real s at 1×. Saves without clock:2 (old 90 s day / 180 s year) are migrated.
   settings: { timeOfDay: 'cycle'|'day'|'night'|'dusk', colorblind: false, autopause: {disaster, fine, saturation}, quality: 'high'|'low', historical: true },
   unlocked: {x0, y0, x1, y1},               // playable/visible rectangle (grows over the years)
   buildings: [Building], nodes: [Node], links: [Link], projects: [Project],
-  crews: { line, repair },
+  crews: { line, repair },                 // how many crews you employ
+  crewSlots: [CrewSlot],                    // one truck per crew (saved), see "Crews" below
   rules: { [RULE_DEFS.key]: value },
   fin: { cash, debt, rateBase, lastMonth: {rev: {...}, cost: {...}}, history: [{y, cash, debt, rev, cost, lines, bb, avail}] },
   reg: { regime: 'ror'|'pricecap', complaintIndex, strikes, standing, decree, llu, fttnShared },
@@ -133,7 +137,7 @@ G = {
 sim.map, sim.state                               // M and G
 sim.newGame({seed, mode}); sim.load(jsonString) → bool; sim.save() → jsonString
 sim.update(realDtSeconds)                       // advances clocks by speed; runs fixed traffic steps
-sim.setSpeed(0|1|3|9); sim.togglePause()
+sim.setSpeed(0|1|3|9|27); sim.togglePause()           // SPEEDS in config.js
 sim.visualHour() → 0..24                        // hour to *render* (respects settings.timeOfDay)
 sim.on(event, fn)  // events: 'news'(item) 'alert'(alert) 'autopause'(reason) 'disaster'(d)
                    //         'month'() 'gameover'(result) 'loaded'()
@@ -204,7 +208,11 @@ Old saves are migrated on load (wired = had lines; cable laid along streets back
 nearest point of our network (BFS along streets) plus drops, and queues one *wiring job* project. Cost per tile
 from `DIST` in config.js; the auto rule (`rules.autoConnect = 'auto'`) orders jobs itself with +30%.
 `sim.estimate('wire', …) → {ok, cost, msg, tiles:[[x,y]…] (new street-cable tiles), homes:[ids], dur}` for previews.
-`sim.tutorialTarget() → {id, x, y} | null`: a good first home to wire.
+`sim.tutorialTarget() → {id, x, y} | null`: a good first home to wire. `act('wire')` returns `{id, ids, homes}` (ids: every
+job it queued). **Day one (1984)**: only the old core around Main Street CO is wired (`START_WIRED`: nearest first,
+businesses count as closer, ~30% of the served units); the rest of the served town waits for its first drop with a
+staggered grace period (`b.waitMo` starts at −6…−18 months) before those homes complain; the CO has ports for the
+whole served town.
 
 **Projects** run in queue order, one per line crew, and wait for the projects in `p.after` (ids). A cabinet is
 three chained projects: feeder (`kind:'feeder'`) → cabinet (`kind:'cabinet'`) → splice (`kind:'splice'`, the cabinet
@@ -213,16 +221,50 @@ serves its area only once spliced; new unwired homes in its area then get a wiri
 progress passes them (cable appears tile by tile, a home gets dial tone when its drop is done; emits `'wired'`).
 `'projectDone'` is emitted for every finished project.
 
-**`sim.workView()`** (cheap, poll per frame):
+**Pacing.** Project durations are written at the old pace (a year = 180 s at 1×) and `addProject` multiplies them
+by `BUILD_TIME_SCALE` (= 0.25), so builds, upgrades, wiring and repairs (`CREWS.repairRatePerCrew` is scaled the
+same way) take the same real time as before and 4× less game time.
+
+**Crews** (`src/sim/work.js`). Every crew is a persistent truck slot in `G.crewSlots` (saved; created from
+`G.crews` for old saves; hiring adds a slot at the first CO, firing removes a parked one first):
 ```js
-{ crews: [{ id, kind: 'line'|'repair', projectId, stage /* setup cable trench drop feeder build upgrade splice repair */,
-            stageLabel, label, progress /*0..1*/, x, z /*world*/, heading /*radians, atan2(dz, dx)*/,
-            target: [wx, wz] | null /* what they work on: pole, house, node centre */, targetType, targetId, ug /* underground drop */ }],
-  plans: [{ projectId, active, auto, tiles: [[x, y, code]…] /* street cable still to build */, drops: [buildingIds], progress }],
-  queued: [{ projectId, label, x, z, kind, blocked }],      // waiting for a free crew (or an earlier step); x,z on the street
-  idle: { line, repair, depot: {x, z, heading, target} },   // crews with nothing to do park at the first CO
-  rev }                                                    // G._rev.work: plans/queue changed
+CrewSlot = { slot /* stable id */, kind: 'line'|'repair', state: 'idle'|'drive'|'work'|'return',
+  x, y /* tile coords (centre = x, y), where it stands / where its last drive started */,
+  projectId /* line crew's project */, targetId, targetType /* repair crew's damaged node|link */,
+  route: [[x, y]…] | null /* the current or last drive, tile coords, collinear points dropped */, routeT /* 0..1 */,
+  routeLen /* tiles */, dest: {x, y, label} | null, end: [x, y] /* where the job will leave it */ }
 ```
+Each step (`crewStep`): crews whose job finished, was cancelled or was repaired are released where the work
+ended; free line crews take ready projects in queue order (nearest free crew to the job; auto-wiring jobs only
+after everything else; a crew keeps its job until done); free repair crews spread over damaged nodes/links (most
+important first, then double up); crews with nothing to do drive back to the nearest live CO. A crew first
+**drives** to the job site along the streets (BFS over `streetNeighbors`: never through the freeway except at
+arterial crossings, over the wash only on road/bridge tiles; short hops onto/off the street at either end) at
+`CREWS.driveTilesPerSec` (3 tiles per real second at 1×, i.e. 2160 tiles per game year), then **works**; only
+crews on site make progress (`workingProjects`), and repairs only happen where a repair crew is on site
+(`events.repairs` caps each item by `S.repairCap(item, dy)`). Moving from step to step inside a job (cable tile to
+tile, house to house) is part of the work, not a new drive.
+
+**`sim.workView()`** (cheap, poll per frame). Lists **every** crew (busy, driving, returning, parked), so trucks can
+be drawn from it alone; positions are interpolated between sim steps:
+```js
+{ crews: [{ id /* 'c' + slot, stable */, slot, kind: 'line'|'repair', state: 'idle'|'drive'|'work'|'return',
+            projectId /* null unless a line crew has a job */,
+            stage /* drive setup cable trench drop feeder build upgrade splice repair | idle return */,
+            stageLabel, label, progress /*0..1 of the job*/, x, z /*world, current interpolated position*/,
+            heading /*radians, atan2(dz, dx)*/, target: [wx, wz] | null /* on site: pole, house, node centre */,
+            targetType, targetId /* also while driving there */, ug /* underground drop */,
+            route: [[x, y]…] | null /* tile path of the current/last drive (world = +0.5) */, routeT /*0..1 along route*/,
+            dest: { x, z, label } | null /* world coords of where it is heading / last headed */ }],
+  plans: [{ projectId, active /* crew on site */, auto, tiles: [[x, y, code]…] /* street cable still to build */, drops: [buildingIds], progress }],
+  queued: [{ projectId, label, x, z, kind, blocked }],      // no crew has taken it yet; x,z on the street
+  busy: { line, repair },                                   // crews with a job (driving to it or on site)
+  idle: { line, repair, depot: {x, z, heading, target} },   // crews parked or heading back; depot = first CO
+  rev }                                                    // G._rev.work: crews dispatched/arrived, plans/queue changed
+```
+Jobs on a link or node that goes away are cancelled (`cancelProjectsFor(S, {linkId|nodeId})` in actions.js; also
+called from `events.removeLink` through `S.cancelProjectsFor`). A wiring order bigger than `DIST.maxHomesPerJob`
+homes becomes several jobs (up to `DIST.maxJobsPerOrder`), each waiting for the ones it hangs cable off.
 New rev counters: `G._rev.plant` (power or street cable or drops changed), `G._rev.work` (projects added/removed/stepped).
 
 **God mode** (`G.god`, `G.godOpts {instant, noDisasters}`; `newGame({god:true})` or `act('god', {op:'enable'})`):

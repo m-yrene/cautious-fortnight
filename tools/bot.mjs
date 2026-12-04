@@ -25,7 +25,7 @@ G.time.paused = false;
 while (G.time.year < endYear && !G.over) {
   autopilotAlerts(S);
   G.time.paused = false;
-  const m = Math.floor(G.time.year * 12);
+  const m = G.time.day; // one day = one month
   if (m !== lastMonth) {
     lastMonth = m; autopilotMonth(S);
     if (process.env.DIAG && G.time.year > +process.env.DIAG) {

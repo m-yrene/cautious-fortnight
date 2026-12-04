@@ -149,7 +149,7 @@ export function createGod(ui) {
       update();
       const st = (renderer && renderer.stats) || {};
       let busy = 0, q = 0;
-      try { const wv = sim.workView(); busy = wv.crews.filter(c => c.kind === 'line').length; q = wv.queued.length; } catch (e) { /* ignore */ }
+      try { const wv = sim.workView(); busy = wv.busy.line; q = wv.queued.length; } catch (e) { /* ignore */ }
       const g = G();
       setText(stats, `${Math.round(fps)} fps · ${st.calls ?? '–'} calls · ${st.triangles != null ? (st.triangles / 1000).toFixed(0) + 'k tris' : '–'} · JS ${st.jsMs != null ? st.jsMs.toFixed(1) : '–'} ms\n${g.projects.length} projects · crews ${busy}/${g.crews.line} busy · ${q} queued · ${money(g.fin.cash)}`);
     },

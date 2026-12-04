@@ -1,7 +1,7 @@
 // Party Line sim: createSim() → the Sim API described in docs/ARCHITECTURE.md.
 import {
-  VERSION, START_YEAR, END_YEAR, DAY_SECONDS_1X, YEAR_SECONDS_1X, SIM_STEP_HOURS, RULE_DEFS, CREWS, CO_DEFAULT_RECT,
-  LINK_TIERS, gradeFor, curveAt, PRICES,
+  VERSION, START_YEAR, END_YEAR, DAY_SECONDS_1X, SIM_STEP_HOURS, SIM_MAX_STEPS_PER_UPDATE, BUILD_TIME_SCALE, RULE_DEFS, CREWS, CO_DEFAULT_RECT,
+  LINK_TIERS, gradeFor, curveAt, PRICES, START_WIRED,
 } from '../config.js';
 import { makeRng, hashSeed } from '../rng.js';
 import { generateMap } from './mapgen.js';
@@ -9,10 +9,10 @@ import { rebuildIndex, assignServing, autoRoute, linkLenKft, routeOf, coOf, isLi
 import { trafficStep, sampleFlows } from './traffic.js';
 import { monthly, growth, unlockRect, creditLimitOf, hash01 } from './economy.js';
 import { timeline, rollDisasters, processWarnings, repairs, expirePower, yearly, refreshOutages, powerCut } from './events.js';
-import { ACTIONS, progressProjects, spend, addProject } from './actions.js';
+import { ACTIONS, progressProjects, spend, addProject, affordable, cancelProjectsFor, countPorts } from './actions.js';
 import { automation } from './automation.js';
 import { computePower, prewire, serviceTile, nodeAccess } from './plant.js';
-import { workView } from './work.js';
+import { workView, crewStep, syncCrewSlots, repairCapFor } from './work.js';
 import { autopilotMonth, autopilotAlerts } from './autopilot.js';
 import * as V from './views.js';
 import { fmtMoney, inRect } from './util.js';
@@ -27,6 +27,9 @@ export function createSim() {
 
   // ---------- internal helpers exposed to modules ----------
   S.reindex = () => rebuildIndex(S);
+  // hooks for events.js (owned elsewhere): jobs on a removed link go away; repairs only where a crew is on site
+  S.cancelProjectsFor = (q) => cancelProjectsFor(S, q);
+  S.repairCap = (o, dy) => repairCapFor(S, o, dy);
   S.news = (text, kind = 'news', x, y, chance = 1) => {
     if (chance < 1 && S.rng() > chance) return;
     const G = S.state;
@@ -82,8 +85,11 @@ export function createSim() {
       case 'decree': G.reg.decree = { amount: G.reg.pendingFine || 0, spent: 0, deadline: G.time.year + 2 }; S.news(`Consent agreement signed: invest ${fmtMoney(G.reg.decree.amount)} in the network by ${Math.floor(G.reg.decree.deadline)}.`, 'reg'); break;
       case 'pay': { const f = G.reg.pendingFine || 0; G.fin.cash -= f; G._monthFines = (G._monthFines || 0) + f; G.reg.strikes++; S.news(`Paid a ${fmtMoney(f)} fine. Strike ${G.reg.strikes}.`, 'reg'); break; }
       case 'contest': if (S.rng() < 0.35) S.news('The commission dropped the fine after hearings.', 'reg'); else { const f = (G.reg.pendingFine || 0) * 1.25; G.fin.cash -= f; G._monthFines = (G._monthFines || 0) + f; G.reg.strikes++; S.news(`Lost the hearing: ${fmtMoney(f)} fine plus legal costs.`, 'reg'); } break;
-      case 'prestage': spend(S, 60000, null, false); G._monthOther = (G._monthOther || 0) + 60000; G._prestaged = G.time.year + 0.1; break;
+      case 'prestage':
+        if (!affordable(S, 60000)) { S.news('Not enough cash or credit to pre-stage repair crews.', 'warn'); break; }
+        spend(S, 60000, null, false); G._monthOther = (G._monthOther || 0) + 60000; G._prestaged = G.time.year + 0.1; break;
       case 'generators': {
+        if (!affordable(S, 90000)) { S.news('Not enough cash or credit to rent generators.', 'warn'); break; }
         spend(S, 90000, null, false); G._monthOther = (G._monthOther || 0) + 90000;
         for (const n of G.nodes) if (n.type === 'cab' || n.type === 'tower') n.tempGen = G.time.year + 0.06;
         break;
@@ -114,13 +120,14 @@ export function createSim() {
     S.builtLots = null; S._access = null; S._distTrees = null; S.power = null;
     const M = S.map;
     const rules = {}; for (const r of RULE_DEFS) rules[r.key] = r.def;
+    acc = 0; lastYearInt = -1;
     const G = S.state = {
       version: VERSION, seed, seedNum: hashSeed(seed), mode,
-      time: { year: START_YEAR, hour: 7, day: 0, speed: 1, paused: true },
+      time: { year: START_YEAR, hour: 7, day: 0, speed: 1, paused: true, clock: 2 },
       settings: { timeOfDay: 'cycle', colorblind: false, autopause: { disaster: true, fine: true, saturation: true }, quality: 'high', historical: true },
       unlocked: unlockRect(START_YEAR),
       buildings: [], nodes: [], links: [], projects: [],
-      crews: { line: CREWS.startLine + 1, repair: CREWS.startRepair },
+      crews: { line: CREWS.startLine + 1, repair: CREWS.startRepair }, crewSlots: [],
       rules,
       fin: { cash: 2.5e6, debt: 0, rateBase: 4.5e6, lastMonth: null, history: [] },
       reg: { regime: 'ror', complaintIndex: 0, strikes: 0, standing: 1, decree: null, llu: false, fttnShared: null, notices: 0 },
@@ -134,6 +141,7 @@ export function createSim() {
       dist: {}, fdist: {}, god: !!god, godOpts: { instant: false, noDisasters: false },
       _rev: { buildings: 1, network: 1, layer: 1, plant: 1, work: 1 },
     };
+    G.time.year = yearOf(G.time);
     rebuildIndex(S);
     // hub + first CO + trunk
     const hub = { id: G.nextId++, type: 'hub', x: M.hub.x, y: M.hub.y, name: 'Long-Distance Hub', built: 1960, cond: 1, dmg: 0, out: '', ldTier: 't1', ldUnits: 2, transitTier: null, transitUnits: 0, meetMe: false, rivalIsps: 0 };
@@ -150,28 +158,37 @@ export function createSim() {
     rebuildIndex(S);
     growth(S, true);
     assignServing(S);
-    // pre-existing customers: everyone in reach already has a line
-    for (const b of G.buildings) {
-      b.constructing = false;
-      if (b.node && b.voiceQ > 0) { b.lines = Math.round(b.units * (b.biz ? 1 : 0.93)); b.copperCond = 0.82; }
-    }
-    // the newest homes at the edge of town have just been finished and are waiting for their first drop
+    // Day one: only the old core around Main Street CO has drops (nearest first, businesses count as closer, up to
+    // START_WIRED.share of the served units). The rest of the served town is built and waiting for its first drop;
+    // those homes get a staggered grace period before they complain (waitMo starts negative).
+    const lineWant = b => Math.round(b.units * (b.biz ? 1 : 0.93));
+    for (const b of G.buildings) { b.constructing = false; b.wired = false; b.lines = 0; }
     const served = G.buildings.filter(b => b.node && b.voiceQ > 0);
-    const fresh = served.map(b => ({ b, dy: M.lots[b.lot].devYear })).filter(o => o.dy > 1982.6).sort((a, b) => b.dy - a.dy).slice(0, 30);
-    const freshSet = new Set(fresh.map(o => o.b));
-    for (const b of served) { if (freshSet.has(b)) { b.lines = 0; b.wired = false; } else b.wired = true; }
+    const [ccx, ccy] = nodeCenter(co);
+    const coreDist = b => { const f = b.foot || 1; const d = Math.hypot(b.x + f / 2 - 0.5 - ccx, b.y + f / 2 - 0.5 - ccy); return b.biz ? d * START_WIRED.bizDistMult : d; };
+    const order = served.map(b => ({ b, d: coreDist(b) })).sort((a, b) => a.d - b.d);
+    const servedUnits = served.reduce((a, b) => a + b.units, 0);
+    let coreUnits = 0;
+    for (const o of order) {
+      if (o.d > START_WIRED.maxRadius) break;
+      if (o.d > START_WIRED.minRadius && coreUnits >= START_WIRED.share * servedUnits) break;
+      o.b.wired = true; o.b.lines = lineWant(o.b); o.b.copperCond = 0.82; coreUnits += o.b.units;
+    }
+    const [g0, g1] = START_WIRED.graceMonths;
+    for (const b of G.buildings) if (!b.wired) b.waitMo = -Math.round(g0 + (g1 - g0) * hash01(b.lot * 7 + 5)); // also homes we can't reach yet
     computePower(S);
     prewire(S, served.filter(b => b.wired));
     let used = G.buildings.reduce((a, b) => a + b.lines, 0);
-    // enough switch ports for the wired town plus the homes waiting for a drop (so wiring one gives dial tone)
-    const freshWant = fresh.reduce((a, o) => a + Math.round(o.b.units * (o.b.biz ? 1 : 0.93)), 0);
-    co.ports = Math.max(co.ports, Math.ceil((Math.min(used, 1300) + freshWant) / 100) * 100 + 100);
+    // enough switch ports for the whole served town once it is wired (so wiring a home gives dial tone)
+    const allWant = served.reduce((a, b) => a + lineWant(b), 0);
+    co.ports = Math.max(co.ports, Math.ceil(allWant / 100) * 100 + 100);
     if (used > co.ports) {
       // trim to port capacity (leaves a waiting list from day one)
       for (const b of G.buildings.slice().sort((a, b) => b.loopKft - a.loopKft)) { if (used <= co.ports) break; const d = Math.min(b.lines, used - co.ports); b.lines -= d; used -= d; }
     }
     G._lastYear = 1984;
     G.flags.started = true;
+    syncCrewSlots(S);
     timeline(S);
     monthlyWrapped(true);
     S.emit('loaded');
@@ -180,15 +197,20 @@ export function createSim() {
 
   // ---------- save / load ----------
   // derived per-building fields are recomputed on load: keep saves small for localStorage
-  const DERIVED = new Set(['node', 'cnode', 'fnode', 'loopKft', 'coiled', 'reach', 'voiceQ', 'bbTech', 'bbMbps', 'want', 'bbWant', 'complaints', 'cause', 'clecFrac', 'cable']);
+  const DERIVED = new Set(['node', 'cnode', 'fnode', 'loopKft', 'coiled', 'reach', 'voiceQ', 'bbTech', 'bbMbps', 'want', 'bbWant', 'complaints', 'cause', 'cable']);
+  // transient month/quarter bookkeeping that must survive a save (otherwise a reload loses or replays it)
+  const KEEP_G = new Set(['_lastYear', '_qComplaints', '_qMonths', '_monthInstall', '_monthCapex', '_monthConn', '_monthOther', '_monthFines',
+    '_prestaged', '_broke', '_econ', '_dialOurs', '_rivalDialPeak', '_rivalMbPeak', '_rivalDialPeakNow', '_rivalMbPeakNow', '_lines', '_waiting', '_bb', '_complaints', '_outLines']);
+  const KEEP_ZERO = new Set(['lot', 'id', 'x', 'y', 'lines', 'units']);
   S.save = () => {
     const G = S.state;
     return JSON.stringify(G, function (k, v) {
-      if (k.startsWith('_') && k !== '_rev') return undefined;
-      if (typeof v === 'number' && !Number.isInteger(v)) return Math.round(v * 1e4) / 1e4;
-      if (this && this.lot !== undefined && this.units !== undefined && DERIVED.has(k)) return undefined;
-      if (v === false || v === '' || v === null) { if (this && this.lot !== undefined) return undefined; }
-      if (v === 0 && this && this.lot !== undefined && k !== 'lines' && k !== 'x' && k !== 'y') return undefined;
+      const bld = this && this.lot !== undefined && this.units !== undefined;
+      if (k.startsWith('_') && k !== '_rev' && !(this === G && KEEP_G.has(k)) && !(bld && k === '_bbHost')) return undefined;
+      if (typeof v === 'number' && !Number.isInteger(v) && this !== G.time) return Math.round(v * 1e4) / 1e4;
+      if (bld && DERIVED.has(k)) return undefined;
+      if (v === false || v === '' || v === null) { if (bld) return undefined; }
+      if (v === 0 && bld && !KEEP_ZERO.has(k)) return undefined;
       return v;
     });
   };
@@ -200,6 +222,15 @@ export function createSim() {
       S.map = generateMap(G.seed);
       S.rng = makeRng('sim:' + G.seed + ':' + G.time.year);
       S.state = G;
+      // saves from the old clock (a day was half a year): rebuild day/hour from the year, scale queued jobs
+      if (G.time.clock !== 2) {
+        const m = (G.time.year - START_YEAR) * 12;
+        G.time.day = Math.max(0, Math.floor(m + 1e-7));
+        G.time.hour = Math.min(24 - SIM_STEP_HOURS, Math.round((m - G.time.day) * 24 / SIM_STEP_HOURS) * SIM_STEP_HOURS);
+        G.time.clock = 2;
+        for (const p of G.projects || []) p.dur = (p.dur || 0.02) * BUILD_TIME_SCALE;
+      }
+      G.time.year = yearOf(G.time);
       G._rev = { buildings: 1, network: 1, layer: 1, plant: 1, work: 1 };
       S._access = null; S._distTrees = null; S.power = null;
       const defaults = { wired: false, lines: 0, waiting: 0, waitMo: 0, dial: 0, bb: 0, lost: 0, clec: 0, out: '', outUntil: 0, fiber: false, ug: false, ontBatt: false, usf: false, constructing: false, doneAt: 0, copperCond: 1, shareV: 1, shareB: 0.5, sat: 0.8, biz: false, upgraded: false };
@@ -223,6 +254,11 @@ export function createSim() {
       // transient totals the HUD reads (normally set at month-end)
       G._lines = 0; G._waiting = 0; G._bb = 0;
       for (const b of G.buildings) { G._lines += b.lines || 0; G._waiting += b.waiting || 0; G._bb += b.bb || 0; }
+      countPorts(S); // switch-port use (wiring checks it between month-ends)
+      if (G._lastYear == null) G._lastYear = Math.floor(G.time.year);
+      // the clock carries on from here: no month or year replays
+      acc = 0; lastYearInt = Math.floor(G.time.year);
+      syncCrewSlots(S);
       refreshOutages(S);
       G.time.paused = true;
       S.emit('loaded');
@@ -231,7 +267,8 @@ export function createSim() {
   };
 
   // ---------- time ----------
-  let acc = 0, lastMonth = -1, lastYearInt = -1;
+  // acc: game hours not yet stepped (also used to interpolate crews between steps)
+  let acc = 0, lastYearInt = -1;
   function monthlyWrapped(first) {
     const G = S.state;
     monthly(S);
@@ -246,27 +283,29 @@ export function createSim() {
     dt = Math.min(dt, 0.25);
     acc += dt * G.time.speed * 24 / DAY_SECONDS_1X;
     let steps = 0;
-    while (acc >= SIM_STEP_HOURS && steps < 12 && !G.time.paused) {
+    while (acc >= SIM_STEP_HOURS && steps < SIM_MAX_STEPS_PER_UPDATE && !G.time.paused) {
       acc -= SIM_STEP_HOURS; steps++;
       step(SIM_STEP_HOURS);
     }
-    if (steps >= 12) acc = 0;
+    if (steps >= SIM_MAX_STEPS_PER_UPDATE) acc = 0;
+    S._accH = acc;
   };
+  // One day = one month: the day counter is the month index, the hour is the time of day.
   function step(dh) {
     const G = S.state;
-    const dy = dh / 24 * DAY_SECONDS_1X / YEAR_SECONDS_1X;
+    const dy = dh / 24 / 12;
     G.time.hour += dh;
-    if (G.time.hour >= 24) { G.time.hour -= 24; G.time.day++; }
-    G.time.year += dy;
+    const newMonth = G.time.hour >= 24 - 1e-9;
+    if (newMonth) { G.time.hour = Math.max(0, G.time.hour - 24); G.time.day++; }
+    G.time.year = yearOf(G.time);
     trafficStep(S, dh, dy);
+    crewStep(S, dy);
     progressProjects(S, dy);
     repairs(S, dy);
     expirePower(S);
     processWarnings(S);
     timeline(S);
-    const m = Math.floor(G.time.year * 12);
-    if (lastMonth < 0) lastMonth = m;
-    if (m !== lastMonth) { lastMonth = m; monthlyWrapped(false); }
+    if (newMonth) monthlyWrapped(false);
     if (G.time.year >= END_YEAR && !G.over) gameOver();
   }
   S.stepOnce = () => step(SIM_STEP_HOURS); // for tests
@@ -284,7 +323,7 @@ export function createSim() {
     const G = S.state, m = G.settings.timeOfDay;
     if (m === 'day') return 13; if (m === 'night') return 22.5; if (m === 'dusk') return 18.6;
     if (typeof m === 'number') return m;
-    return G.time.hour;
+    return (G.time.hour + (G.time.paused ? 0 : Math.min(acc, SIM_STEP_HOURS))) % 24; // smooth between steps
   };
 
   // ---------- API ----------
@@ -354,12 +393,11 @@ export function createSim() {
     const G = S.state;
     const target = Math.min(year, END_YEAR - 0.02);
     const t0 = Date.now();
-    let lastM = Math.floor(G.time.year * 12);
+    let lastM = G.time.day;
     if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; if (autopilot) autopilotMonth(S); }
     while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
       if (autopilot) autopilotAlerts(S); else skipAlerts();
-      const m = Math.floor(G.time.year * 12);
-      if (m !== lastM) { lastM = m; if (autopilot) autopilotMonth(S); }
+      if (G.time.day !== lastM) { lastM = G.time.day; if (autopilot) autopilotMonth(S); }
       step(SIM_STEP_HOURS);
     }
     const done = G.time.year >= target || G.over;
@@ -382,6 +420,10 @@ export function createSim() {
   }
   return S;
 }
+
+// The year follows the day count exactly (one day = one month), so month boundaries are midnight. The tiny
+// offset keeps floor(year * 12) and the month-of-year on the right side of a boundary despite rounding.
+function yearOf(t) { return START_YEAR + (t.day + t.hour / 24) / 12 + 1e-9; }
 
 function onPath(path, x, y) {
   for (let i = 1; i < path.length; i++) {

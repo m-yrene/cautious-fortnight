@@ -11,11 +11,22 @@ export const START_YEAR = 1984.0;
 export const END_YEAR = 2026.0;        // game ends after 2025 is played out
 
 // ---------- Clocks ----------
-// Day clock: one full day = 90 real seconds at 1x.  Era clock: one year = 180 s at 1x.
-export const DAY_SECONDS_1X = 90;
-export const YEAR_SECONDS_1X = 180;
-export const SPEEDS = [0, 1, 3, 9];
-export const SIM_STEP_HOURS = 0.25;    // fixed traffic step on the day clock
+// One in-game day is one month: 00:00 → 23:59 on the clock is a calendar month, so a year is 12 days.
+// A month takes 60 real seconds at 1× (a year 12 min at 1×, 4 min at 3×, 80 s at 9×, ~27 s at 27×).
+// The year is derived from the day count (year = START_YEAR + (day + hour/24) / 12), so month
+// boundaries are exactly midnight.
+export const DAY_SECONDS_1X = 60;
+export const YEAR_SECONDS_1X = DAY_SECONDS_1X * 12; // 720
+export const SPEEDS = [0, 1, 3, 9, 27];
+export const SIM_STEP_HOURS = 0.5;     // fixed traffic step on the day clock (48 per day/month)
+export const SIM_MAX_STEPS_PER_UPDATE = 16; // per sim.update(dt ≤ 0.25 s): 27× needs ~5.4 steps
+// busy-hour peaks (what month-end checks and the inspector read) fall to this fraction over one day (= a month);
+// applied per step in traffic.js, so the month-end check at midnight still sees the day's busy hour
+export const PEAK_HOLD_PER_DAY = 0.85;
+// Pacing: builds, upgrades, wiring, cabinets, links and repairs keep the real-time durations they had when a
+// year took 180 s at 1×, so in game time they are 4× shorter. Every project duration (addProject) and the
+// repair rate are scaled by this one factor.
+export const BUILD_TIME_SCALE = 180 / YEAR_SECONDS_1X; // 0.25
 
 // ---------- Helpers for year-indexed curves ----------
 // curve: [[year, value], ...] sorted. Linear interpolation, clamped.
@@ -175,19 +186,27 @@ export const POWER = {
   ugShare: [[1984, 0.0], [1988, 0.05], [1990, 0.15], [1995, 0.3], [2000, 0.45], [2010, 0.6], [2025, 0.7]],
 };
 // Distribution ("street") cable from a CO/cabinet to the homes, one road tile at a time, plus the drop.
-// cost per road tile (250 ft); dur in years of era time (one year = 180 s at 1×).
+// cost per road tile (250 ft); dur in years at the old pace (one year = 180 s at 1×), see BUILD_TIME_SCALE.
 export const DIST = {
   aerialPerTile: 700,       // lashed to the power company's poles (pole-attachment rights)
   ownPolePerTile: 1200,     // aerial where there are no power poles yet: we set our own poles
   jointTrenchPerTile: 1000, // underground-power subdivision: share the developer's trench
   trenchPerTile: 4500,      // our choice to bury it on a street that has poles
   dropAerial: 300, dropUG: 600,
-  lineJumper: 150,
-  installFee: 200,          // the customer's one-time installation charge per home (businesses pay double)          // each extra line in a home that already has its drop (pairs jumpered at the terminal)
+  lineJumper: 150,          // each extra line in a home that already has its drop (pairs jumpered at the terminal)
+  installFee: 200,          // the customer's one-time installation charge per home (businesses pay double)
+  // job durations below are in years at the old pace; addProject scales them by BUILD_TIME_SCALE
   durAerialTile: 0.005, durTrenchTile: 0.012, durDropAerial: 0.006, durDropUG: 0.01, durSetup: 0.01,
   autoPremium: 0.3,         // auto-wiring rule: engineering overhead on every job it orders
-  maxHomesPerJob: 12,
+  maxHomesPerJob: 12,       // a bigger order becomes several jobs (block by block) …
+  maxJobsPerOrder: 20,      // … up to this many per order
 };
+// Day one (1984): only the old core around Main Street CO has drops; the rest of the served town is built and
+// waiting for its first drop, so the opening loop is wiring homes. The core is filled nearest-first
+// (businesses count as `bizDistMult` × closer) until `share` of the served units are wired, always everything
+// within `minRadius` tiles and nothing beyond `maxRadius`. Homes waiting for that first drop get a grace period
+// (months, staggered per home between the two values) before they start complaining.
+export const START_WIRED = { share: 0.3, bizDistMult: 0.7, minRadius: 5, maxRadius: 14, graceMonths: [6, 18] };
 // Cell-tower backhaul: carriers bought T1 bundles until the 4G-LTE era moved them to fiber Ethernet.
 export const TOWER_FIBER_YEAR = 2008;
 
@@ -254,7 +273,12 @@ export const COSTS = {
 
 export const CREWS = {
   startLine: 2, startRepair: 1, maxLine: 40, maxRepair: 30,
-  repairRatePerCrew: 4, // damage units repaired per crew per game-week
+  // damage units repaired per crew per game-week while on site (4 at the old 180 s/year pace; scaled so a
+  // repair takes the same real time as before)
+  repairRatePerCrew: 4 / BUILD_TIME_SCALE,
+  // trucks drive along the streets (never through the freeway except at arterial crossings) from job to job
+  driveTilesPerSec: 3,      // tiles per real second at 1× (converted to game time with YEAR_SECONDS_1X)
+  hireCost: 8000, severance: 4000,
 };
 
 // ---------- Reliability grading ----------
