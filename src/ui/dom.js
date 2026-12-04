@@ -101,6 +101,10 @@ const P = {
   news: '<path d="M4 5h13v14H6a2 2 0 01-2-2zM17 9h3v8a2 2 0 01-2 2"/><path d="M7 9h7M7 12h7M7 15h4"/>',
   warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 17.5v.5"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/>',
+  wire: '<path d="M5 21V3M2 6.5h6M5 6.5c4.5 0 8.5 2.5 11.5 7"/><path d="M13 21v-5.5l3.5-3 3.5 3V21z"/>',
+  truck: '<path d="M2 7h11v9H2zM13 10h4.5l3.5 3.5V16h-8"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
+  bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  check: '<path d="M4.5 12.5l5 5L20 7"/>',
 };
 export function icon(name, cls = '') {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

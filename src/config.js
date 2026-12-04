@@ -167,6 +167,30 @@ export const CO_COST = 1600000;
 export const CO_BUILD_YEARS = 0.5;
 export const HUB_RECT = 0;
 
+// ---------- Outside plant: the power company's poles and our street cable ----------
+// The power company puts up poles along a street as soon as buildings go up beside it.
+// From about 1990 a growing share of brand-new subdivisions get underground power instead
+// (no poles): there our cable has to go into the joint trench too. Arterials keep poles.
+export const POWER = {
+  ugShare: [[1984, 0.0], [1988, 0.05], [1990, 0.15], [1995, 0.3], [2000, 0.45], [2010, 0.6], [2025, 0.7]],
+};
+// Distribution ("street") cable from a CO/cabinet to the homes, one road tile at a time, plus the drop.
+// cost per road tile (250 ft); dur in years of era time (one year = 180 s at 1×).
+export const DIST = {
+  aerialPerTile: 700,       // lashed to the power company's poles (pole-attachment rights)
+  ownPolePerTile: 1200,     // aerial where there are no power poles yet: we set our own poles
+  jointTrenchPerTile: 1000, // underground-power subdivision: share the developer's trench
+  trenchPerTile: 4500,      // our choice to bury it on a street that has poles
+  dropAerial: 300, dropUG: 600,
+  lineJumper: 150,
+  installFee: 200,          // the customer's one-time installation charge per home (businesses pay double)          // each extra line in a home that already has its drop (pairs jumpered at the terminal)
+  durAerialTile: 0.005, durTrenchTile: 0.012, durDropAerial: 0.006, durDropUG: 0.01, durSetup: 0.01,
+  autoPremium: 0.3,         // auto-wiring rule: engineering overhead on every job it orders
+  maxHomesPerJob: 12,
+};
+// Cell-tower backhaul: carriers bought T1 bundles until the 4G-LTE era moved them to fiber Ethernet.
+export const TOWER_FIBER_YEAR = 2008;
+
 // ---------- Per-line connection costs ----------
 export const CONNECT_COST = { copper: 450, fttp: 750, fttpPassPerUnit: 900, dslPort: [[1998, 320], [2004, 120], [2012, 60]], vdslPort: [[2006, 220], [2015, 90]] };
 
@@ -355,7 +379,7 @@ export const LAYERS = [
 // ---------- Network rules (automation) ----------
 export const RULE_DEFS = [
   { key: 'buildStyle', label: 'New cable', options: ['aerial', 'underground'], def: 'aerial', unlock: 1984, tip: 'Aerial is cheap; underground shrugs off fire, wind and age.' },
-  { key: 'autoConnect', label: 'Crews connect new customers', options: ['auto', 'off'], def: 'auto', unlock: 1984, tip: 'Line crews wire homes in your serving areas as they request service.' },
+  { key: 'autoConnect', label: 'Crews wire new customers', options: ['off', 'auto'], def: 'off', unlock: 1984, tip: 'Off: you wire homes yourself with the Wire tool (base price). Auto: engineering orders the street cable and drops for every home that asks for service (+30% overhead).' },
   { key: 'autoPorts', label: 'Add CO port shelves', options: ['alert', 'auto', 'off'], def: 'alert', unlock: 1984, tip: 'When a switch runs out of line ports.' },
   { key: 'autoTrunks', label: 'Add trunk/backhaul capacity', options: ['alert', 'auto', 'off'], def: 'alert', unlock: 1988, tip: 'When a link blocks calls or saturates.' },
   { key: 'allowCoils', label: 'Load coils on long loops', options: ['no', 'yes'], def: 'no', unlock: 1984, tip: 'Extend reach by blocking high-frequency noise.' },

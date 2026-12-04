@@ -31,6 +31,9 @@ const tone = (v, warn, bad) => v >= bad ? 'bad' : v >= warn ? 'warn' : 'good';
 
 export function nextLinkTier(S, l) {
   const y = S.state.time.year;
+  // cell sites go straight from T1 bundles to fiber Ethernet (carriers skipped SONET for backhaul)
+  const a = l.a != null && S.nodeById ? S.nodeById.get(l.a) : null;
+  if (a && a.type === 'tower' && (l.tier === 't1' || l.tier === 't3' || l.tier === 'oc3' || l.tier === 'oc12') && y >= 2003) return 'ge10';
   const i = LINK_TIER_ORDER.indexOf(l.tier);
   for (let j = i + 1; j < LINK_TIER_ORDER.length; j++) {
     const t = LINK_TIERS[LINK_TIER_ORDER[j]];
@@ -92,6 +95,8 @@ export function inspect(S, t) {
     if (b.dial) rows.push(['Dial-up users', String(b.dial)]);
     if (y >= 1998.9 || b.bb) rows.push(['Broadband', b.bb ? `${b.bb} subs · ${techLabel(b.bbTech)} ${fmtMbps(b.bbMbps)}` : (b.bbTech !== 'none' ? `Available: ${techLabel(b.bbTech)} ${fmtMbps(b.bbMbps)}` : 'Not available from us'), b.bbTech === 'none' && y > 2001 ? 'warn' : '']);
     rows.push(['Served by', n ? n.name : 'Nobody (outside any serving area)', n ? '' : 'bad']);
+    const wjob = G.projects.find(p => p.kind === 'wire' && p.steps.some(s => s[0] === 1 && s[1] === b.id));
+    if (!b.constructing) rows.push(['Drop wire', b.fiber ? 'Fiber drop' : b.wired ? (b.ug ? 'Wired (underground drop)' : 'Wired (aerial drop)') : wjob ? `Crew scheduled (${Math.round(wjob.progress * 100)}%)` : 'Not wired yet: use Wire Homes', b.wired || b.fiber ? '' : wjob ? 'warn' : 'bad']);
     if (n && !b.fiber) rows.push(['Loop length', `${b.loopKft.toFixed(1)} kft (reach ${b.reach.toFixed(0)} kft)`, b.voiceQ < 1 ? (b.voiceQ <= 0 ? 'bad' : 'warn') : '']);
     if (b.coiled) rows.push(['Load coils', 'Yes: voice reaches, DSL can\'t', 'warn']);
     if (b.fiber) rows.push(['Fiber', `Yes${b.ontBatt ? ' · ONT battery' : ' · no ONT battery'}`, b.ontBatt ? 'good' : 'warn']);
@@ -101,6 +106,7 @@ export function inspect(S, t) {
     if (b.complaints > 0.05) rows.push(['Complaints', `${b.complaints.toFixed(1)}/mo — ${b.cause}`, 'bad']);
     if (b.usf) rows.push(['USF', `Subsidized rural line${b._usfShort ? ' — below promised speed!' : ''}`, b._usfShort ? 'bad' : 'good']);
     const actions = [];
+    if (!b.wired && !b.fiber && !b.constructing && !wjob) actions.push(act(S, 'Wire this building', 'wire', { ids: [b.id] }, 'A line crew strings street cable from your network and drops a wire to it.'));
     if (!b.ug) actions.push(act(S, 'Underground this drop', 'brush', { rect: { x0: b.x, y0: b.y, x1: b.x, y1: b.y }, order: 'underground' }));
     if (b.fiber && !b.ontBatt) actions.push(act(S, 'Add ONT battery backup', 'brush', { rect: { x0: b.x, y0: b.y, x1: b.x, y1: b.y }, order: 'ontBattery' }));
     return { title: def.label, subtitle: `${address(b)} · built ${Math.floor(b.built)}`, rows, bars: [{ label: 'Satisfaction', value: b.sat, text: fmtPct(b.sat, 0) }], actions, interior: false, terms: b.coiled ? ['Load Coils'] : b.fiber ? ['FTTP'] : [], focus: { x: b.x, y: b.y }, nodeId: b.node };
@@ -288,6 +294,7 @@ export function buildMenu(S) {
     const yr = k === 'fdh' ? 2001 : c.year;
     add('Build', k, c.label, 'place', { action: 'buildCabinet', args: { kind: k }, cost: c.cost, foot: 1, unlocked: y >= yr, why: y >= yr ? '' : `Available ${Math.floor(yr)}`, desc: c.desc, rectSize: c.maxRect });
   }
+  add('Cable', 'wire', 'Wire Homes', 'wire', { action: 'wire', desc: 'Click a home, or drag along a street, and a line crew strings cable from your network along the poles and drops a wire to each home. Homes on a street that already has your cable only need the drop.' });
   add('Cable', 'link', 'Run Cable', 'link', { action: 'buildLink', desc: 'Click a site, click waypoints (45°/90° runs), then click the CO or hub it should connect to. Click a cell site first to sell it backhaul.' });
   add('Cable', 'rect', 'Serving Area', 'rect', { action: 'setRect', desc: 'Select a CO or cabinet, then drag a rectangle to set the block it serves.' });
   add('Brush', 'b_fttp', 'Paint FTTP', 'brush', { action: 'brush', args: { order: 'fttp' }, unlocked: y >= 2001, why: 'Available 2001', desc: 'You paint, the crews build: fiber hubs and fiber to every premises in the area.' });
@@ -312,7 +319,7 @@ export function companyView(S) {
   const lm = G.fin.lastMonth || { rev: {}, cost: {}, R: 0, C: 0 };
   const sections = [];
   sections.push({
-    title: 'Crews', rows: [['Line crews', String(G.crews.line), ''], ['Repair crews (on call)', String(G.crews.repair), ''], ['Projects queued', String(G.projects.length), G.projects.length > G.crews.line * 2 ? 'warn' : '']],
+    title: 'Crews', rows: [['Line crews', `${G.crews.line} (${Math.min(G.crews.line, G.projects.length)} busy)`, ''], ['Repair crews (on call)', String(G.crews.repair), ''], ['Projects queued', String(G.projects.length), G.projects.length > G.crews.line * 2 ? 'warn' : ''], ['Wiring jobs', String(G.projects.filter(p => p.kind === 'wire').length)], ['Homes waiting for a drop', String(G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.want > 0).length)]],
     actions: [act(S, '+1 line crew', 'crews', { kind: 'line', delta: 1 }), act(S, '−1 line crew', 'crews', { kind: 'line', delta: -1 }), act(S, '+1 repair crew', 'crews', { kind: 'repair', delta: 1 }), act(S, '−1 repair crew', 'crews', { kind: 'repair', delta: -1 })],
     note: 'Line crews build projects and connect customers. Repair crews fix outages; more of them means shorter outages.',
   });

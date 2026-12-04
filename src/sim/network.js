@@ -1,6 +1,7 @@
 // Network topology: serving areas, loop lengths, routes, auto-routing of cable.
 import { TILE_KFT, CABINETS, POWER_TIERS, COIL_EXTRA_KFT, NOISE_MARGIN_KFT, ROAD, TERRAIN, LINK_TIERS, ACCESS, PON, curveAt } from '../config.js';
 import { manhattan, inRect, rectArea, simplifyPath, pathTiles } from './util.js';
+import { distRoute } from './plant.js';
 
 export function rebuildIndex(S) {
   const G = S.state, M = S.map;
@@ -78,7 +79,7 @@ export function assignServing(S) {
   const G = S.state;
   const cos = G.nodes.filter(n => n.type === 'co' && isLive(n));
   const cabs = G.nodes.filter(n => n.type === 'cab' && isLive(n) && connected(S, n));
-  const copperCabs = cabs.filter(c => c.kind !== 'fdh' && !c.retired).sort((a, b) => rectArea(a.rect) - rectArea(b.rect));
+  const copperCabs = cabs.filter(c => c.kind !== 'fdh' && !c.retired && c.spliced !== false).sort((a, b) => rectArea(a.rect) - rectArea(b.rect));
   const fdhs = cabs.filter(c => c.kind === 'fdh');
   for (const b of G.buildings) {
     let cn = null;
@@ -171,7 +172,9 @@ export function routeOf(S, b) {
   const n = S.nodeById.get(b.node);
   if (!n) return null;
   const [bx, by] = bCenter(b), [nx, ny] = nodeCenter(n);
-  const pts = lPath(bx, by, nx, ny);
+  // along our street cable when the home is on it; otherwise as the crow walks (L-shaped)
+  const d = !b.fiber ? distRoute(S, b, n) : null;
+  const pts = d ? simplifyPath([[bx, by], ...d, [nx, ny]]) : lPath(bx, by, nx, ny);
   if (n.type !== 'co') for (const p of upPath(S, n)) pts.push(p);
   return pts;
 }

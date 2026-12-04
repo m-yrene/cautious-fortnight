@@ -316,7 +316,7 @@ export function sampleFlows(S, n) {
 }
 
 function routeCache(S, b) {
-  const rev = S.state._rev.network;
+  const R = S.state._rev, rev = R.network * 1000 + Math.floor((R.plant || 0) / 20);
   if (b._routeRev !== rev) { b._route = routeOf(S, b); b._routeRev = rev; }
   return b._route;
 }

@@ -30,6 +30,7 @@ function fixOrAlert(S, mode, key, years, alertDef, action, args) {
 
 export function automation(S) {
   const G = S.state, y = G.time.year, R = G.rules;
+  autoWire(S);
   // ---- CO ports ----
   for (const co of G.nodes) {
     if (co.type !== 'co' || co.constructing) continue;
@@ -181,4 +182,41 @@ function nearFree(S, cx, cy, foot = 1) {
     if (ok) return [x, y];
   }
   return null;
+}
+
+// "Crews wire new customers" = auto: engineering orders wiring jobs (street cable + drops) for homes
+// that want service, a few street-sized jobs at a time so line crews aren't buried. +30% overhead.
+export function autoWire(S) {
+  const G = S.state;
+  if (G.rules.autoConnect !== 'auto') {
+    // manual wiring: nudge the player when homes pile up waiting for their first drop
+    if (G.flags.tutorial && G.flags.tutorial !== 'done' && G.flags.tutorial !== 'skipped') return;
+    const waiting = G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.voiceQ > 0 && b.waitMo > 2);
+    if (waiting.length >= 15 && cooldown(G, 'drops', 1.5)) {
+      const c = clusters(waiting, 12)[0];
+      S.alert({ kind: 'auto', title: 'Homes Waiting for a Drop', text: `${waiting.length} homes in your serving areas have asked for service and have no drop wire yet. Wire them with the Wire Homes tool (drag along a street), or let engineering order the wiring for you (+30% overhead).`, terms: ['Universal Service'], focus: c ? { x: c.x, y: c.y } : null, choices: [{ key: 'fix', label: 'Turn on auto-wiring', action: 'rule', args: { key: 'autoConnect', value: 'auto' } }, { key: 'ok', label: 'I\'ll wire them myself' }] });
+    }
+    return;
+  }
+  const queued = G.projects.filter(p => p.kind === 'wire').length;
+  let budget = Math.max(2, G.crews.line + 1) - queued;
+  if (budget <= 0) return;
+  const pending = new Set();
+  for (const p of G.projects) if (p.kind === 'wire') for (const st of p.steps) if (st[0] === 1) pending.add(st[1]);
+  const cands = G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.voiceQ > 0 && (b.want > 0 || b.waiting > 0) && !pending.has(b.id));
+  if (!cands.length) return;
+  const groups = new Map();
+  for (const b of cands) {
+    const k = b.cnode + ':' + Math.floor(b.x / 6) + ',' + Math.floor(b.y / 6);
+    let g = groups.get(k); if (!g) { g = []; groups.set(k, g); } g.push(b);
+  }
+  const list = [...groups.values()].sort((a, b) => b.reduce((s, x) => s + x.units, 0) - a.reduce((s, x) => s + x.units, 0));
+  let n = 0, cost = 0;
+  for (const g of list) {
+    if (budget-- <= 0) break;
+    const r = S.act('wire', { ids: g.slice(0, 12).map(b => b.id), auto: true, quiet: true });
+    if (r.ok) { n += r.homes; cost += r.cost; }
+    else if (/cash|bondholders/i.test(r.msg)) break;
+  }
+  if (n && cooldown(G, 'autowire-news', 0.5)) S.news(`Engineering ordered wiring for ${n} homes (${fmtMoney(cost)}).`, 'auto');
 }

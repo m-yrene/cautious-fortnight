@@ -4,6 +4,7 @@ import { Ribbon } from './ribbon.js';
 import { rectOutline } from './network.js';
 import { poleModel } from './netmodels.js';
 import { lin } from './materials.js';
+import { createSpotCache } from './poles.js';
 
 export function createOverlays(sim, U, terrain, group, getHeight) {
   const OK = lin(0x3ecf6a), BAD = lin(0xff4a4a), SEL = lin(0xffe36e), ROUTE = lin(0x35e0ff);
@@ -22,13 +23,25 @@ export function createOverlays(sim, U, terrain, group, getHeight) {
   const ticks = new THREE.InstancedMesh(poleModel().build(), tickMat, 400);
   ticks.frustumCulled = false; ticks.renderOrder = 11;
   for (const o of [prevFill, prevLine, ghost, ticks]) { o.visible = false; group.add(o); }
+  // wire tool: planned street cable along the pole spots, pole ticks, highlighted homes + drops
+  const wireLine = new THREE.Mesh(new THREE.BufferGeometry(), basic(0.92));
+  const wireHomes = new THREE.Mesh(new THREE.BufferGeometry(), basic(0.9));
+  wireLine.renderOrder = 11; wireHomes.renderOrder = 11;
+  wireLine.frustumCulled = wireHomes.frustumCulled = false;
+  const WT_CAP = 1024;
+  const wireTicks = new THREE.InstancedMesh(poleModel().build(), new THREE.MeshBasicMaterial({ color: 0x3ecf6a, transparent: true, opacity: 0.85, depthWrite: false }), WT_CAP);
+  wireTicks.frustumCulled = false; wireTicks.renderOrder = 11;
+  for (const o of [wireLine, wireHomes, wireTicks]) { o.visible = false; group.add(o); }
+  let SP = null;
 
   const m4 = new THREE.Matrix4();
   function setPreview(p) {
     prevFill.visible = prevLine.visible = ghost.visible = ticks.visible = false;
+    wireLine.visible = wireHomes.visible = wireTicks.visible = false;
     if (!p) return;
     const col = p.ok === false ? BAD : OK;
     const hex = p.ok === false ? 0xff4a4a : 0x3ecf6a;
+    if (p.wire) wirePreview(p.wire, col, hex);
     if (p.rect) {
       const r = normRect(p.rect);
       const fill = new Ribbon();
@@ -71,6 +84,53 @@ export function createOverlays(sim, U, terrain, group, getHeight) {
         setGeo(prevLine, ol); prevLine.visible = true;
       }
     }
+  }
+
+  function wirePreview(w, col, hex) {
+    const M = sim.map, W = M.W, G = sim.state, D = G.dist || {};
+    if (!SP || SP.map !== M) { SP = createSpotCache(sim, terrain); SP.map = M; }
+    const set = new Set();
+    for (const t of w.tiles || []) if (M.inb(t[0], t[1])) set.add(t[1] * W + t[0]);
+    const has = (j) => set.has(j) || D[j] !== undefined;
+    const line = new Ribbon(), nb = [];
+    const P = sim.power;
+    const lift = 0.09;
+    const pt = (x, z) => [x, terrain.groundH(x, z) + lift, z];
+    let k = 0;
+    for (const i of set) {
+      SP.spot(i);
+      const x = SP.sx[i], z = SP.sz[i];
+      // a tick where we'd need our own pole (no power pole there, aerial)
+      const ug = (P && P[i] === 2) || G.rules.buildStyle === 'underground';
+      if (k < WT_CAP && !(P && P[i] === 1) && !ug) { m4.makeTranslation(x, terrain.groundH(x, z), z); wireTicks.setMatrixAt(k++, m4); }
+      const q = 0.07;
+      line.quad(pt(x - q, z - q), pt(x + q, z - q), pt(x + q, z + q), pt(x - q, z + q), col);
+      SP.cableNb(i, has, nb);
+      for (const j of nb) {
+        if (set.has(j) && j < i) continue;
+        SP.spot(j);
+        line.strip([pt(x, z), pt((x + SP.sx[j]) / 2, (z + SP.sz[j]) / 2), pt(SP.sx[j], SP.sz[j])], 0.11, col);
+      }
+    }
+    wireTicks.material.color.setHex(hex);
+    wireTicks.count = k; wireTicks.instanceMatrix.needsUpdate = true; wireTicks.visible = k > 0;
+    setGeo(wireLine, line); wireLine.visible = line.size > 0;
+    const hb = new Ribbon();
+    for (const id of w.homes || []) {
+      const b = sim.bById ? sim.bById.get(id) : G.buildings.find(q => q.id === id);
+      if (!b) continue;
+      const f = b.foot || 1;
+      rectOutline(hb, terrain, { x0: b.x, y0: b.y, x1: b.x + f - 1, y1: b.y + f - 1 }, 0.09, col, 0.07);
+      const st = sim.serviceTile ? sim.serviceTile(b.id) : null;
+      if (!st) continue;
+      const i = st[1] * W + st[0];
+      SP.spot(i);
+      const bx = b.x + f / 2, bz = b.y + f / 2;
+      const dl = Math.hypot(SP.sx[i] - bx, SP.sz[i] - bz) || 1;
+      const ex = bx + (SP.sx[i] - bx) / dl * 0.3 * f, ez = bz + (SP.sz[i] - bz) / dl * 0.3 * f;
+      hb.strip([pt(SP.sx[i], SP.sz[i]), pt(ex, ez)], 0.06, col);
+    }
+    setGeo(wireHomes, hb); wireHomes.visible = hb.size > 0;
   }
 
   // --- selection ---

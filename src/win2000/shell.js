@@ -113,7 +113,8 @@ export function installShell(api) {
       item('Export Save…', () => U.exportSave(), { disabled: !gameLive() }), '-', item('Exit', closeGame, { acc: 'Alt+F4' })],
     game: () => [item(sim.state.time.paused ? 'Resume' : 'Pause', () => sim.togglePause(), { acc: 'Space', disabled: !gameLive() }), '-', ...speedItems(), '-',
       item(`Inside ${firstCO() ? firstCO().name : 'the CO'}…`, () => { const c = firstCO(); if (c) U.openInterior(c.id, c.name); }, { disabled: !firstCO() || !gameLive() }),
-      item('Go to Main Street CO', () => { const c = firstCO(); if (c) { U.select({ type: 'node', id: c.id }); U.focus(c.x + 0.5, c.y + 0.5, 1.3); } }, { disabled: !firstCO() || !gameLive() })],
+      item('Go to Main Street CO', () => { const c = firstCO(); if (c) { U.select({ type: 'node', id: c.id }); U.focus(c.x + 0.5, c.y + 0.5, 1.3); } }, { disabled: !firstCO() || !gameLive() }), '-',
+      item('God Mode…', () => { setHidden(false); U.god && U.god.toggle(true); }, { acc: 'Ctrl+Shift+G', checked: !!sim.state.god, disabled: !gameLive() || !U.god })],
     view: () => {
       const s = sim.state.settings, cur = renderer.layer || 'none';
       return [...LAYERS.map(([id, l], i) => item(l + ' Layer', () => api.ui.setLayer(id), { radio: true, checked: cur === id, acc: String(i + 1) })), '-',
@@ -123,7 +124,7 @@ export function installShell(api) {
         item('Reset Camera', () => renderer.resetCamera?.(), { acc: 'Home' })];
     },
     network: () => [item('Company…', panel('company')), item('Network Rules…', panel('rules')), item('Reports…', panel('reports')), item('Finance…', panel('finance')), '-', item('Settings…', panel('settings'))].map(i => ({ ...i, disabled: !gameLive() })),
-    help: () => [item('How to Play', panel('help'), { acc: 'H' }), item('Glossary', panel('glossary'), { acc: 'G' }), '-', item('About Party Line', about)],
+    help: () => [item('How to Play', panel('help'), { acc: 'H' }), item('Tutorial', () => { setHidden(false); U.replayTutorial && U.replayTutorial(); }, { disabled: !gameLive() || !U.replayTutorial }), item('Glossary', panel('glossary'), { acc: 'G' }), '-', item('About Party Line', about)],
     start: () => [item('New Game…', newGame, { ic: '--i-app' }), item('Save Game', () => U.saveGame(true), { ic: '--i-rep32', disabled: !gameLive() }), '-',
       item('Company', panel('company'), { disabled: !gameLive() }), item('Line Reports', panel('reports'), { ic: '--i-rep32', disabled: !gameLive() }), item('Finance', panel('finance'), { disabled: !gameLive() }), '-',
       item('Help', panel('help'), { ic: '--i-help32' }), item('Settings', panel('settings'), { disabled: !gameLive() }), item('About Party Line', about, { ic: '--i-info' }), '-',

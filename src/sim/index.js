@@ -11,6 +11,9 @@ import { monthly, growth, unlockRect, creditLimitOf, hash01 } from './economy.js
 import { timeline, rollDisasters, processWarnings, repairs, expirePower, yearly, refreshOutages, powerCut } from './events.js';
 import { ACTIONS, progressProjects, spend, addProject } from './actions.js';
 import { automation } from './automation.js';
+import { computePower, prewire, serviceTile, nodeAccess } from './plant.js';
+import { workView } from './work.js';
+import { autopilotMonth, autopilotAlerts } from './autopilot.js';
 import * as V from './views.js';
 import { fmtMoney, inRect } from './util.js';
 
@@ -105,10 +108,10 @@ export function createSim() {
   }
 
   // ---------- new game ----------
-  S.newGame = ({ seed = 'party-line', mode = 'normal' } = {}) => {
+  S.newGame = ({ seed = 'party-line', mode = 'normal', god = false } = {}) => {
     S.map = generateMap(seed);
     S.rng = makeRng('sim:' + seed);
-    S.builtLots = null;
+    S.builtLots = null; S._access = null; S._distTrees = null; S.power = null;
     const M = S.map;
     const rules = {}; for (const r of RULE_DEFS) rules[r.key] = r.def;
     const G = S.state = {
@@ -128,7 +131,8 @@ export function createSim() {
       stats: { attempts: 0, failures: 0, dataBits: 0, yAtt: 0, yFail: 0, mAtt: 0, mFail: 0, mCause: {}, years: [] },
       events: [], alerts: [], disasters: [], powerOut: [], warnings: [],
       nextId: 1, tl: 0, blockedLots: [], flags: {},
-      _rev: { buildings: 1, network: 1, layer: 1 },
+      dist: {}, fdist: {}, god: !!god, godOpts: { instant: false, noDisasters: false },
+      _rev: { buildings: 1, network: 1, layer: 1, plant: 1, work: 1 },
     };
     rebuildIndex(S);
     // hub + first CO + trunk
@@ -151,7 +155,17 @@ export function createSim() {
       b.constructing = false;
       if (b.node && b.voiceQ > 0) { b.lines = Math.round(b.units * (b.biz ? 1 : 0.93)); b.copperCond = 0.82; }
     }
+    // the newest homes at the edge of town have just been finished and are waiting for their first drop
+    const served = G.buildings.filter(b => b.node && b.voiceQ > 0);
+    const fresh = served.map(b => ({ b, dy: M.lots[b.lot].devYear })).filter(o => o.dy > 1982.6).sort((a, b) => b.dy - a.dy).slice(0, 30);
+    const freshSet = new Set(fresh.map(o => o.b));
+    for (const b of served) { if (freshSet.has(b)) { b.lines = 0; b.wired = false; } else b.wired = true; }
+    computePower(S);
+    prewire(S, served.filter(b => b.wired));
     let used = G.buildings.reduce((a, b) => a + b.lines, 0);
+    // enough switch ports for the wired town plus the homes waiting for a drop (so wiring one gives dial tone)
+    const freshWant = fresh.reduce((a, o) => a + Math.round(o.b.units * (o.b.biz ? 1 : 0.93)), 0);
+    co.ports = Math.max(co.ports, Math.ceil((Math.min(used, 1300) + freshWant) / 100) * 100 + 100);
     if (used > co.ports) {
       // trim to port capacity (leaves a waiting list from day one)
       for (const b of G.buildings.slice().sort((a, b) => b.loopKft - a.loopKft)) { if (used <= co.ports) break; const d = Math.min(b.lines, used - co.ports); b.lines -= d; used -= d; }
@@ -186,8 +200,9 @@ export function createSim() {
       S.map = generateMap(G.seed);
       S.rng = makeRng('sim:' + G.seed + ':' + G.time.year);
       S.state = G;
-      G._rev = { buildings: 1, network: 1, layer: 1 };
-      const defaults = { lines: 0, waiting: 0, waitMo: 0, dial: 0, bb: 0, lost: 0, clec: 0, out: '', outUntil: 0, fiber: false, ug: false, ontBatt: false, usf: false, constructing: false, doneAt: 0, copperCond: 1, shareV: 1, shareB: 0.5, sat: 0.8, biz: false, upgraded: false };
+      G._rev = { buildings: 1, network: 1, layer: 1, plant: 1, work: 1 };
+      S._access = null; S._distTrees = null; S.power = null;
+      const defaults = { wired: false, lines: 0, waiting: 0, waitMo: 0, dial: 0, bb: 0, lost: 0, clec: 0, out: '', outUntil: 0, fiber: false, ug: false, ontBatt: false, usf: false, constructing: false, doneAt: 0, copperCond: 1, shareV: 1, shareB: 0.5, sat: 0.8, biz: false, upgraded: false };
       for (const b of G.buildings) {
         for (const k in defaults) if (b[k] === undefined) b[k] = defaults[k];
         const lot = S.map.lots[b.lot]; if (lot) lot.curKind = b.kind;
@@ -196,6 +211,18 @@ export function createSim() {
       S.builtLots = null;
       rebuildIndex(S);
       assignServing(S);
+      computePower(S);
+      G.godOpts = G.godOpts || { instant: false, noDisasters: false };
+      if (!G.dist) {
+        // saves from before street cable existed: everyone with service is wired, cable follows the streets
+        G.dist = {}; G.fdist = {};
+        for (const b of G.buildings) if (b.lines > 0 || b.fiber) b.wired = true;
+        prewire(S, G.buildings.filter(b => b.wired && !b.fiber));
+      }
+      G.fdist = G.fdist || {};
+      // transient totals the HUD reads (normally set at month-end)
+      G._lines = 0; G._waiting = 0; G._bb = 0;
+      for (const b of G.buildings) { G._lines += b.lines || 0; G._waiting += b.waiting || 0; G._bb += b.bb || 0; }
       refreshOutages(S);
       G.time.paused = true;
       S.emit('loaded');
@@ -294,6 +321,65 @@ export function createSim() {
   S.routeOf = (id) => routeOf(S, S.bById.get(id));
   S.projectsFor = (id) => S.state.projects.filter(p => p.apply && (p.apply.id === id));
   S.finalScore = () => V.finalScore(S);
+  S.workView = () => workView(S);
+  S.serviceTile = (id) => { const b = S.bById.get(id); return b ? serviceTile(S, b) : null; };
+  S.nodeAccess = (id) => { const n = S.nodeById.get(id); return n ? nodeAccess(S, n) : null; };
+  // the tutorial's first job: an unwired home near the first CO that a crew can reach
+  S.tutorialTarget = () => {
+    const G = S.state;
+    const co = G.nodes.find(n => n.type === 'co' && isLive(n));
+    const pending = new Set();
+    for (const p of G.projects) if (p.kind === 'wire') for (const st of p.steps) if (st[0] === 1) pending.add(st[1]);
+    const cands = G.buildings.filter(b => !(b.wired || b.fiber || b.constructing || !b.cnode || b.voiceQ <= 0 || pending.has(b.id)));
+    const d = b => (co ? Math.abs(b.x - co.x) + Math.abs(b.y - co.y) : 0) + (b.kind === 'sfh' ? 0 : 12);
+    cands.sort((a, b) => d(a) - d(b));
+    // best first job shows every stage: a few tiles of new street cable, then the drop
+    let best = null, fallback = null, bs = Infinity;
+    for (const b of cands.slice(0, 40)) {
+      const e = S.estimate('wire', { ids: [b.id] });
+      if (!e.ok) continue;
+      if (!fallback) fallback = b;
+      const n = e.tiles.length, score = n >= 3 && n <= 8 ? d(b) : n >= 1 && n <= 16 ? 1000 + d(b) : Infinity;
+      if (score < bs) { bs = score; best = b; }
+    }
+    best = best || fallback;
+    return best ? { id: best.id, x: best.x, y: best.y } : null;
+  };
+
+  // ---------- god mode: fast-forward ----------
+  // Steps the sim toward `year` for at most budgetMs of real time; call repeatedly until done.
+  // autopilot: a scripted engineer builds the network on the way; otherwise time simply passes
+  // (alerts get their default answer). Returns {done, year}.
+  S.fastForward = (year, { autopilot = true, budgetMs = 40 } = {}) => {
+    const G = S.state;
+    const target = Math.min(year, END_YEAR - 0.02);
+    const t0 = Date.now();
+    let lastM = Math.floor(G.time.year * 12);
+    if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; if (autopilot) autopilotMonth(S); }
+    while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
+      if (autopilot) autopilotAlerts(S); else skipAlerts();
+      const m = Math.floor(G.time.year * 12);
+      if (m !== lastM) { lastM = m; if (autopilot) autopilotMonth(S); }
+      step(SIM_STEP_HOURS);
+    }
+    const done = G.time.year >= target || G.over;
+    if (done) {
+      if (autopilot) autopilotAlerts(S); else skipAlerts();
+      G._ffStart = null; G._ffTarget = null; G.time.paused = true;
+      G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1;
+      S.emit('fastforward', { year: G.time.year });
+    }
+    return { done, year: G.time.year };
+  };
+  S.cancelFastForward = () => { const G = S.state; G._ffStart = null; G._ffTarget = null; G.time.paused = true; G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1; };
+  function skipAlerts() {
+    const G = S.state;
+    while (G.alerts.length) {
+      const a = G.alerts[0];
+      const c = (a.choices || []).find(c => c.key === 'ok') || (a.choices || []).find(c => c.key === 'decree') || (a.choices || [])[0] || { key: 'ok' };
+      S.resolveAlert(a.id, c.key);
+    }
+  }
   return S;
 }
 
