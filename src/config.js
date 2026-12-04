@@ -402,3 +402,31 @@ export const PALETTE = {
   // colorblind-safe alternates (Okabe-Ito)
   cb: { call: 0xf0e442, dial: 0x0072b2, dataLo: 0x56b4e9, dataHi: 0xe69f00, good: 0x009e73, warn: 0xf0e442, bad: 0xd55e00 },
 };
+
+// ---------- Routing, power grid, service-area tracts and local ISPs (sim-routing) ----------
+// Power company feeds: new powered streets connect back to the grid along the streets.
+// Costs are path weights per road tile (feeder lines prefer the arterials).
+// costSpan: a power-line span over the freeway or the wash, up to spanMax tiles (power only, never our
+// cable); outsideMult: ties outside the unlocked area cost more (feeds stay in town unless a road only
+// reaches the map edge).
+export const POWER_GRID = { costArterial: 2, costLocal: 3, costCrossing: 2, costSpan: 6, spanMax: 5, outsideMult: 2 };
+// Loop length along the real cable: the drop from the pole/pedestal to the house (kft); street
+// distance fields cached per source tile (LRU size); cable trees refresh every `cableBatch` new tiles.
+export const LOOP = { dropKft: 0.1, cacheFields: 96, cableBatch: 48 };
+// Hand-wired routes (wire {route}): limits per job.
+export const ROUTE = { maxWaypoints: 400, maxTiles: 900, maxHomes: 60 };
+// Service areas by tract (superblocks between arterials): engineering cost to add one.
+export const TRACTS = { addCost: 0 };
+// Local ISPs (1991+): rival dial-up calls terminate on their PRI lines in the downtown corridor.
+// count: ISPs in business by year. Lines are PRI B-channels (23 per PRI) sized for the busy-hour
+// Erlangs × headroom + spare; they take CO line ports and pay PRICES.rivalTrunkPerCh per channel.
+// When their modem traffic outgrows their own leased lines (ownMbps) they order backhaul from their
+// building to the serving CO (T1s, then OC-3); we earn backhaulPerT1 per T1 or backhaulFiber per fiber unit.
+export const ISPS = {
+  year: 1991,
+  count: [[1991, 2], [1995, 5], [1998, 7], [2002, 4], [2008, 2], [2015, 1]],
+  priChannels: 23, headroom: 1.25, spare: 8,
+  ownMbps: 0.6, orderAt: 0.85,
+  backhaulPerT1: 380, backhaulFiber: 1600,
+  names: ['Valley.net', 'SoCal Online', 'Inland Dial-Up', 'PacificNet', 'Orange Grove Online', 'Desert Modem Co.', 'NetZone', 'Mission Internet', 'Arroyo Access', 'Citrus.com'],
+};

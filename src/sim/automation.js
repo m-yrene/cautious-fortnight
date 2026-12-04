@@ -2,6 +2,7 @@
 // Each rule can be off, alert the player (with a one-click fix), or act automatically.
 import { CABINETS, LINK_TIERS, PORT_SHELF, SWITCHES, CO_MAX_RECT } from '../config.js';
 import { inRect, fmtMoney, fmtPct } from './util.js';
+import { inArea } from './areas.js';
 import { coOf, isLive } from './network.js';
 import { nextLinkTier, unitsFor } from './views.js';
 
@@ -137,7 +138,7 @@ export function automation(S) {
     const thr = { '$2k/mo': 2000, '$5k/mo': 5000, '$10k/mo': 10000 }[R.autoFttp];
     for (const c of G.nodes) {
       if (c.type !== 'cab' || c.kind !== 'fttn' || c.constructing) continue;
-      if (G.nodes.some(f => f.type === 'cab' && f.kind === 'fdh' && inRect(f.rect, c.x, c.y))) continue;
+      if (G.nodes.some(f => f.type === 'cab' && f.kind === 'fdh' && inArea(S, f, c.x, c.y))) continue;
       const bs = G.buildings.filter(b => b.cnode === c.id && !b.fiber);
       const units = bs.reduce((a, b) => a + b.units, 0);
       const cond = c.plantCond ?? 1;

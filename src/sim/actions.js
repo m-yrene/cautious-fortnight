@@ -10,6 +10,8 @@ import { clampRect, inRect, rectArea, fmtMoney, snapPath, clamp, rectIntersects 
 import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot } from './network.js';
 import { creditLimitOf, bbPrice } from './economy.js';
 import { removeLink, refreshOutages, isPowered, godDisaster } from './events.js';
+import { registerSimRouting } from './routing.js';
+import { inArea } from './areas.js';
 
 const ok = (cost, msg = '', extra = {}) => ({ ok: true, cost, msg, ...extra });
 const no = (msg, cost = 0) => ({ ok: false, cost, msg });
@@ -41,7 +43,7 @@ export function spend(S, cost, area, capex = true) {
   if (capex) { G._monthCapex = (G._monthCapex || 0) + cost; G.fin.rateBase += cost; }
   if (G.reg.decree) G.reg.decree.spent += cost;
 }
-function charge(S, cost, dry) {
+export function charge(S, cost, dry) {
   if (!affordable(S, cost)) return no(S.state.bond ? `The bondholders won't release ${fmtMoney(cost)} yet.` : `Not enough cash or credit (${fmtMoney(cost)}).`, cost);
   return null;
 }
@@ -71,7 +73,7 @@ export function applyProject(S, p) {
     case 'splice': if (n) {
       n.spliced = true;
       // then the crew wires any homes in the new area that have never had service
-      const want = G.buildings.filter(b => !b.wired && !b.constructing && inRect(n.rect, b.x, b.y));
+      const want = G.buildings.filter(b => !b.wired && !b.constructing && inArea(S, n, b.x, b.y));
       if (want.length) { assignServing(S); const r = ACTIONS.wire(S, { ids: want.map(b => b.id), quiet: true, after: [] }, false); if (r.ok) S.news(`${n.name}: crews are wiring ${r.homes} new homes in its area.`, 'build', n.x, n.y); }
     } break;
     case 'batt': for (const id of a.ids) { const c = S.nodeById.get(id); if (c) c.batteryHrs = Math.max(c.batteryHrs || 0, a.hrs || 8); } break;
@@ -298,7 +300,7 @@ export const ACTIONS = {
     const pn = addProject(S, { label: `Set ${cab.name}`, kind: 'cabinet', dur, apply: { t: 'node', id: cab.id }, x, y, after: [pf.id] });
     if (kind !== 'fdh') {
       cab.spliced = false;
-      const homes = S.state.buildings.filter(b => inRect(rect, b.x, b.y) && b.wired).length;
+      const homes = S.state.buildings.filter(b => inArea(S, cab, b.x, b.y) && b.wired).length;
       addProject(S, { label: `Splice homes to ${cab.name}`, kind: 'splice', dur: 0.006 + homes * 0.0004, apply: { t: 'splice', id: cab.id }, x, y, after: [pn.id] });
     }
     S.reindex(); G._rev.network++;
@@ -499,6 +501,7 @@ export const ACTIONS = {
     }
     if (!n) return no('Nothing to remove');
     if (n.type === 'hub') return no('The hub is your link to the world');
+    if (n.type === 'isp') return no('That ISP is a customer, not your plant');
     if (n.type === 'tower') { if (!n.backhaul) return no('Not yours to remove'); if (dry) return ok(0, 'Drop this backhaul contract'); removeLink(S, n.backhaul); return ok(0, 'Backhaul removed'); }
     if (n.type === 'co' && G.buildings.some(b => b.cnode === n.id && b.lines > 0)) return no('Move its customers to another serving area first');
     if (G.nodes.some(x => x.parent === n.id && x.type !== 'tower')) return no('Other sites hang off this one');
@@ -592,7 +595,8 @@ export const ACTIONS = {
   },
   // Wire homes: street cable from our network along the streets, then a drop to each home.
   // args: ids (building ids) or path (tiles the player dragged over); auto (ordered by the rule: +30%).
-  wire(S, { ids, path, auto, quiet, after }, dry) {
+  wire(S, { ids, path, auto, quiet, after, route }, dry) {
+    if (route) return ACTIONS.wireRoute(S, arguments[1], dry); // hand-drawn route (routing.js)
     const G = S.state, M = S.map;
     let cands = [];
     if (ids && ids.length) cands = ids.map(id => S.bById.get(id)).filter(Boolean);
@@ -676,6 +680,8 @@ export const ACTIONS = {
     return S.resolveAlert(id, choice);
   },
 };
+
+registerSimRouting(ACTIONS); // wireRoute, addTract, removeTract, ispBackhaul (routing.js / isps.js)
 
 function findSite(S, r) {
   const cx = Math.floor((r.x0 + r.x1) / 2), cy = Math.floor((r.y0 + r.y1) / 2);
