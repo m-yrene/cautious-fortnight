@@ -160,6 +160,7 @@ export function createBuildings(sim, U, terrain, group) {
       if (a.winMesh) { group.remove(a.winMesh); a.winMesh.dispose(); }
       a.body.dispose(); if (a.win) a.win.dispose();
     }
+    bodyMat.dispose(); winMat.dispose();
   }
 
   return { rebuild, updateLayer, updateLit, setShadows, dispose, heightOf: (id) => heightById.get(id), get order() { return order; }, drawables: () => arch.length };
