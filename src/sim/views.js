@@ -31,6 +31,9 @@ const tone = (v, warn, bad) => v >= bad ? 'bad' : v >= warn ? 'warn' : 'good';
 
 export function nextLinkTier(S, l) {
   const y = S.state.time.year;
+  // cell sites go straight from T1 bundles to fiber Ethernet (carriers skipped SONET for backhaul)
+  const a = l.a != null && S.nodeById ? S.nodeById.get(l.a) : null;
+  if (a && a.type === 'tower' && (l.tier === 't1' || l.tier === 't3' || l.tier === 'oc3' || l.tier === 'oc12') && y >= 2003) return 'ge10';
   const i = LINK_TIER_ORDER.indexOf(l.tier);
   for (let j = i + 1; j < LINK_TIER_ORDER.length; j++) {
     const t = LINK_TIERS[LINK_TIER_ORDER[j]];

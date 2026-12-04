@@ -5,7 +5,7 @@ import {
   LINK_TIER_ORDER, CABLE_COST, COSTS, CONNECT_COST, PON, PON_ORDER, ACCESS, CREWS, RULE_DEFS, TERRAIN, ROAD, TILE_KFT, curveAt, GLOSSARY,
   DIST, TOWER_FIBER_YEAR, START_YEAR, END_YEAR,
 } from '../config.js';
-import { planWire, fiberPass, serviceTile, straightTiles, nodeAccess } from './plant.js';
+import { planWire, fiberPass, serviceTile, straightTiles, nodeAccess, tieIn } from './plant.js';
 import { clampRect, inRect, rectArea, fmtMoney, snapPath, clamp, rectIntersects } from './util.js';
 import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot } from './network.js';
 import { creditLimitOf, bbPrice } from './economy.js';
@@ -65,8 +65,8 @@ export function applyProject(S, p) {
   switch (a.t) {
     case 'node': if (n) {
       n.constructing = false; n.progress = 1; S.news(`${n.name} is in service.`, 'build', n.x, n.y);
-      if (n.type === 'cab' && n.kind === 'fdh') fiberPass(S, n);
       S._access && S._access.delete(n.id);
+      if (n.type === 'cab' && n.kind === 'fdh') fiberPass(S, n); else tieIn(S, n);
     } break;
     case 'splice': if (n) {
       n.spliced = true;
@@ -139,7 +139,7 @@ function wireSteps(S, p) {
     if (s[0] === 0) { if (!G.dist[s[1]]) G.dist[s[1]] = s[2]; changed = true; }
     else {
       const b = S.bById.get(s[1]);
-      if (b && !b.wired) { b.wired = true; b.ug = b.ug || !!s[2]; connectNow(S, b); S.emit('wired', { id: b.id, x: b.x, y: b.y }); G._rev.buildings++; }
+      if (b && !b.wired) { b.wired = true; b.ug = b.ug || !!s[2]; connectNow(S, b); G._monthInstall = (G._monthInstall || 0) + DIST.installFee * (b.biz ? 2 : 1); S.emit('wired', { id: b.id, x: b.x, y: b.y }); G._rev.buildings++; }
       changed = true;
     }
   }
@@ -622,7 +622,9 @@ export const ACTIONS = {
     const n = plan.homes.length;
     const msg = `${n} home${n > 1 ? 's' : ''}: ${plan.tilesNew ? `${(plan.tilesNew * TILE_KFT).toFixed(2)} kft of street cable + ` : ''}${n} drop${n > 1 ? 's' : ''}${auto ? ' (incl. 30% engineering overhead)' : ''}`;
     if (dry) return ok(plan.cost, msg, { tiles: plan.tiles, homes: plan.homes, dur: plan.dur });
-    spend(S, plan.cost);
+    // street cable is plant (capital); drops are expensed as connection work, like the old service orders
+    spend(S, plan.cost - plan.dropCost);
+    spend(S, plan.dropCost, null, false); G._monthConn = (G._monthConn || 0) + plan.dropCost;
     const first = S.bById.get(plan.homes[0]);
     const st = serviceTile(S, first) || [first.x, first.y];
     // while the tutorial runs, crews work slowly enough to watch every stage

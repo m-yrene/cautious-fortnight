@@ -177,11 +177,13 @@ export const POWER = {
 // Distribution ("street") cable from a CO/cabinet to the homes, one road tile at a time, plus the drop.
 // cost per road tile (250 ft); dur in years of era time (one year = 180 s at 1×).
 export const DIST = {
-  aerialPerTile: 1100,      // lashed to the power company's poles (pole-attachment rights)
-  ownPolePerTile: 1900,     // aerial where there are no power poles yet: we set our own poles
-  jointTrenchPerTile: 1700, // underground-power subdivision: share the developer's trench
-  trenchPerTile: 6500,      // our choice to bury it on a street that has poles
-  dropAerial: 450, dropUG: 900,
+  aerialPerTile: 700,       // lashed to the power company's poles (pole-attachment rights)
+  ownPolePerTile: 1200,     // aerial where there are no power poles yet: we set our own poles
+  jointTrenchPerTile: 1000, // underground-power subdivision: share the developer's trench
+  trenchPerTile: 4500,      // our choice to bury it on a street that has poles
+  dropAerial: 300, dropUG: 600,
+  lineJumper: 150,
+  installFee: 200,          // the customer's one-time installation charge per home (businesses pay double)          // each extra line in a home that already has its drop (pairs jumpered at the terminal)
   durAerialTile: 0.005, durTrenchTile: 0.012, durDropAerial: 0.006, durDropUG: 0.01, durSetup: 0.01,
   autoPremium: 0.3,         // auto-wiring rule: engineering overhead on every job it orders
   maxHomesPerJob: 12,

@@ -225,6 +225,7 @@ export function createUI(root, sim, renderer) {
     const co = sim.state.nodes.find(n => n.type === 'co');
     const steps = [
       ['Universal service', 'Your Main Street CO serves the rectangle shown — homes outside it are waiting for service. Select the CO and use Resize serving area (or the Serving Area tool).'],
+      ['Wiring', 'New homes need a drop wire before they get dial tone: Wire Homes (L), click a home or drag along a street. Or set the Rules panel to wire them automatically (+30%).'],
       ['Busy Hour', 'Watch the Busy Hour: evenings for homes, mid-morning for offices.'],
       ['Ports', 'Add line ports before they run out — waiting customers complain.'],
       ['Long loops', 'Long loops get noisy. Cabinets (a Digital Loop Carrier) fix that.'],

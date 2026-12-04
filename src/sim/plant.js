@@ -76,6 +76,10 @@ export function poleSpot(M, x, y) {
     // corner pole: the E-W street's side and the N-S street's side
     const hx = Wn ? x - 1 : x + 1, vy = N ? y - 1 : y + 1;
     const hs = hSide(M, hx, y), vs = vSide(M, x, vy);
+    // the corner of an intersection tile has no sidewalk when streets continue past it:
+    // step onto the sidewalk of the neighbouring street tile instead
+    if (vs ? isStreet(M, x + 1, y) : isStreet(M, x - 1, y)) return [x + (vs ? 1 + e : -e), y + (hs ? 1 - e : e)];
+    if (hs ? isStreet(M, x, y + 1) : isStreet(M, x, y - 1)) return [x + (vs ? 1 - e : e), y + (hs ? 1 + e : -e)];
     return [x + (vs ? 1 - e : e), y + (hs ? 1 - e : e)];
   }
   if (hz) {
@@ -96,11 +100,18 @@ export function poleSpot(M, x, y) {
 // ---------- the road graph used for street cable ----------
 // 4-neighbours on streets; diagonal steps only along diagonal roads (both orthogonal tiles not street).
 const D8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+// a freeway tile where an arterial passes under/over it (street on both sides within two tiles)
+function isCrossing(M, x, y) {
+  if (!M.inb(x, y) || M.road[M.idx(x, y)] !== ROAD.FREEWAY) return false;
+  return (isStreet(M, x, y - 1) || isStreet(M, x, y - 2)) && (isStreet(M, x, y + 1) || isStreet(M, x, y + 2));
+}
+const isGraph = (M, x, y) => isStreet(M, x, y) || isCrossing(M, x, y);
 export function streetNeighbors(M, x, y, out) {
   out.length = 0;
   for (let k = 0; k < 8; k++) {
     const dx = D8[k][0], dy = D8[k][1], nx = x + dx, ny = y + dy;
-    if (!isStreet(M, nx, ny)) continue;
+    if (!isGraph(M, nx, ny)) continue;
+    if (dx && dy && isCrossing(M, nx, ny)) continue;
     if (dx && dy && (isStreet(M, x + dx, y) || isStreet(M, x, y + dy))) continue;
     out.push(ny * M.W + nx);
   }
@@ -204,7 +215,7 @@ export function planWire(S, bs, opts = {}) {
   const targets = networkTargets(S);
   const planned = new Set();
   const steps = [], after = new Set();
-  let cost = 0, dur = DIST.durSetup, tilesNew = 0;
+  let cost = 0, dur = DIST.durSetup, tilesNew = 0, dropCost = 0;
   const left = bs.map(b => ({ b, st: serviceTile(S, b) })).filter(o => o.st);
   if (!left.length) return { error: 'No street next to that building' };
   const homes = [];
@@ -212,7 +223,7 @@ export function planWire(S, bs, opts = {}) {
   while (left.length) {
     let bestK = -1, bestR = null;
     for (let k = 0; k < left.length; k++) {
-      const r = bfsToNetwork(S, left[k].st, targets, planned, 5000);
+      const r = bfsToNetwork(S, left[k].st, targets, planned, 14000);
       if (r && (!bestR || r.tiles.length < bestR.tiles.length)) { bestR = r; bestK = k; if (!r.tiles.length) break; }
     }
     if (bestK < 0) {
@@ -239,13 +250,13 @@ export function planWire(S, bs, opts = {}) {
     const si = M.idx(o.st[0], o.st[1]);
     const dug = ug || (S.power && S.power[si] === 2) || isUgCode(G.dist[si] || 0) ? 1 : 0;
     steps.push([1, o.b.id, dug]);
-    cost += dug ? DIST.dropUG : DIST.dropAerial;
+    cost += dug ? DIST.dropUG : DIST.dropAerial; dropCost += dug ? DIST.dropUG : DIST.dropAerial;
     dur += dug ? DIST.durDropUG : DIST.durDropAerial;
     homes.push(o.b.id);
   }
-  if (opts.auto) cost *= 1 + DIST.autoPremium;
+  if (opts.auto) { cost *= 1 + DIST.autoPremium; dropCost *= 1 + DIST.autoPremium; }
   const tiles = steps.filter(s => s[0] === 0).map(s => [s[1] % M.W, (s[1] / M.W) | 0]);
-  return { steps, cost: Math.round(cost), dur, homes, tiles, tilesNew, after: [...after] };
+  return { steps, cost: Math.round(cost), dropCost: Math.round(dropCost), dur, homes, tiles, tilesNew, after: [...after] };
 }
 
 // unit-step tiles from a to b (8-connected line), inclusive of both ends
@@ -334,4 +345,33 @@ function distTree(S, n) {
   }
   S._distTrees.set(n.id, { key, tree });
   return tree;
+}
+
+// When a CO or copper cabinet goes into service its crew ties it into our street cable:
+// street cable along the streets from its access tile to the nearest cable (part of the build).
+export function tieIn(S, n) {
+  const G = S.state, M = S.map;
+  if (!(n.type === 'co' || (n.type === 'cab' && n.kind !== 'fdh'))) return;
+  const a = nodeAccess(S, n), ai = M.idx(a[0], a[1]);
+  if (!G.dist[ai]) G.dist[ai] = distCodeFor(S, ai, G.rules.buildStyle === 'underground');
+  // is there cable within reach? walk streets toward it (only through tiles inside the node's area)
+  const prev = new Map([[ai, -1]]), q = [ai], nb = [];
+  const r = n.rect;
+  for (let h = 0; h < q.length && h < 4000; h++) {
+    const c = q[h];
+    streetNeighbors(M, c % M.W, (c / M.W) | 0, nb);
+    for (const k of nb) {
+      if (prev.has(k)) continue;
+      const kx = k % M.W, ky = (k / M.W) | 0;
+      if (r && (kx < r.x0 - 2 || kx > r.x1 + 2 || ky < r.y0 - 2 || ky > r.y1 + 2)) continue;
+      prev.set(k, c);
+      if (G.dist[k]) {
+        for (let i = c; i !== -1 && i !== ai; i = prev.get(i)) if (!G.dist[i]) G.dist[i] = distCodeFor(S, i, G.rules.buildStyle === 'underground');
+        G._rev.plant = (G._rev.plant || 0) + 1;
+        return;
+      }
+      q.push(k);
+    }
+  }
+  G._rev.plant = (G._rev.plant || 0) + 1;
 }

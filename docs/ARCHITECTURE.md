@@ -225,7 +225,11 @@ flood wind heat psps tower fault}`, `opt {key, value}`, `wireAll`. `sim.fastForw
 → {done, year}`: call repeatedly (e.g. once per frame) until done; `autopilot` uses `src/sim/autopilot.js` (the same
 scripted engineer as `tools/bot.mjs`) to build on the way, otherwise alerts take their default answer. Emits `'fastforward'`.
 
-**Renderer additions**: `src/render/poles.js` (power poles/lines, street cable, drops, planned routes),
+**UI additions**: `src/ui/tutorial.js` (coach card; progress in `G.flags.tutorial`: an object while running,
+then `'done'` or `'skipped'`), `src/ui/god.js` (god panel, fast-forward overlay), `ui.startNew(seed, mode, {god, tutorial})`,
+`ui.replayTutorial()`, `ui.god.toggle()`. Wire tool = build-menu item `wire` (hotkey L).
+
+**Renderer additions**: `renderer.setPreview({ wire: { tiles, homes }, ok, label })` (wire-tool preview), `src/render/poles.js` (power poles/lines, street cable, drops, planned routes),
 `src/render/crews.js` (crew trucks + progress bars), `r.worldToScreen(x, y, z) → {x, y} | null`, `r.groundH(x, z)`.
 
 ## Renderer API (`createRenderer(canvas, sim)`)

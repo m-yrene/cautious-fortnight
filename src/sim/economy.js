@@ -1,7 +1,7 @@
 // Monthly processing: growth, demand, competition & churn, connections, satisfaction & complaints,
 // revenue & costs (rate-of-return → price caps), regulator, bondholders, aging & faults.
 import {
-  DEMAND, PRICES, COSTS, CONNECT_COST, SWITCHES, CABINETS, CABLE_COST, BUILDING_KINDS, CABLE, WIRELESS, REGULATION,
+  DEMAND, PRICES, COSTS, CONNECT_COST, DIST, SWITCHES, CABINETS, CABLE_COST, BUILDING_KINDS, CABLE, WIRELESS, REGULATION,
   ECONOMY, UNLOCK_STAGES, MAP_W, MAP_H, LINK_TIERS, PON, curveAt, curveAtLog, HAZARD, gradeFor,
 } from '../config.js';
 import { clamp, inRect, fmtMoney } from './util.js';
@@ -239,7 +239,7 @@ export function monthly(S) {
           if (cabRoom <= 0 && n.type === 'cab') n._full = true;
         }
         crewConnect -= ok;
-        connCost += ok * CONNECT_COST.copper * (b.fiber ? 0.3 : 1);
+        connCost += ok * (b.fiber ? CONNECT_COST.copper * 0.3 : DIST.lineJumper);
       }
       b.lines += ok;
     }
@@ -360,6 +360,7 @@ export function monthly(S) {
   }
   rev.cellBackhaul = cell;
   rev.usf = usfLines * PRICES.usfPerLine;
+  if (G._monthInstall) { rev.installs = G._monthInstall; G._monthInstall = 0; }
   let shake = 0; for (const n of G.nodes) if (n.type === 'co' && n.shake) shake += 1500;
   rev.shakeAlert = shake;
 
@@ -387,7 +388,7 @@ export function monthly(S) {
   cost.centralOffices = coCost; cost.cabinets = cabCost; cost.cable = linkCost;
   cost.copperPlant = copperPassed * 1.15 * (1 + 2.2 * Math.pow(1 - avgCopperCond, 2));
   cost.fiberPlant = fiberPassed * 0.35;
-  cost.connections = connCost;
+  cost.connections = connCost + (G._monthConn || 0); G._monthConn = 0;
   cost.interest = G.fin.debt * curveAt(COSTS.interestRate, y) / 12 * (G.bond ? 1.4 : 1);
   cost.advertising = (G.ads || 0) * COSTS.advertisingUnit;
   if (G._monthCapex) { cost.construction = G._monthCapex; G._monthCapex = 0; }

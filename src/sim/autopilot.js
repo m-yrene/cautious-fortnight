@@ -47,7 +47,7 @@ export function autopilotMonth(S) {
       const r = co.rect, nr = { x0: Math.min(r.x0, uc.x - 4), y0: Math.min(r.y0, uc.y - 4), x1: Math.max(r.x1, uc.x + 4), y1: Math.max(r.y1, uc.y + 4) };
       if (nr.x1 - nr.x0 < 72 && nr.y1 - nr.y0 < 72) done = act('setRect', { id: co.id, rect: nr }).ok;
     }
-    if (!done && !cos.some(c => c.constructing) && G.fin.debt < 4e6) { const s = nearFree(S, uc.x, uc.y, 2); if (s) act('buildCO', { x: s[0], y: s[1] }); }
+    if (!done && !cos.some(c => c.constructing) && G.fin.debt < 6e6) { const s = nearFree(S, uc.x, uc.y, 2); if (s) act('buildCO', { x: s[0], y: s[1] }); }
   }
   const noisy = G.buildings.filter(b => !b.constructing && b.node && b.voiceQ < 1 && !b.fiber);
   const nc = clusters(noisy, 12)[0];
@@ -76,7 +76,7 @@ export function autopilotMonth(S) {
   if (y >= 1991.2 && !hub.transitTier) act('upgradeNode', { id: hub.id, what: 'transit', arg: { tier: 't1', units: 2 } });
   if (y >= 1991 && !G.isp.enabled) act('isp', { enabled: true });
   // fiber: from 2003, overbuild one dense area per year where copper is oldest
-  if (y >= 2004 && G.fin.cash > 1.5e6 && G.fin.debt < 10e6 && Math.floor(y * 12) % 4 === 0) {
+  if (y >= 2004 && G.fin.cash > 1.0e6 && G.fin.debt < 12e6 && Math.floor(y * 12) % 4 === 0) {
     const cands = G.nodes.filter(n => (n.type === 'cab' && n.kind !== 'fdh') || n.type === 'co').filter(n => !G.nodes.some(f => f.type === 'cab' && f.kind === 'fdh' && Math.abs(f.x - n.x) + Math.abs(f.y - n.y) < 12));
     cands.sort((a, b) => (a.plantCond ?? 1) - (b.plantCond ?? 1));
     const c = cands[0];
@@ -85,7 +85,8 @@ export function autopilotMonth(S) {
   // crews scale with network
   // wiring jobs queue by design (auto-wiring keeps a short backlog): count them gently
   const wireJobs = G.projects.filter(p => p.kind === 'wire').length;
-  const wantCrews = Math.min(30, 3 + Math.floor((G.projects.length - wireJobs) / 2) + Math.floor(wireJobs / 4));
+  const backlog = G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.waitMo > 3).length;
+  const wantCrews = Math.min(30, 3 + Math.floor((G.projects.length - wireJobs) / 2) + (backlog > 40 ? 1 : 0));
   if (G.crews.line < wantCrews && G.fin.cash > 1.5e6) act('crews', { kind: 'line', delta: 1 });
   if (G.crews.repair < 2 + Math.floor(G.buildings.length / 900) && G.fin.cash > 5e5) act('crews', { kind: 'repair', delta: 1 });
   if (G.fin.debt > 0 && G.fin.cash > 2e6) act('repay', { amount: G.fin.cash - 1.5e6 });

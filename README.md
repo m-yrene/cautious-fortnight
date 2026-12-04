@@ -18,6 +18,10 @@ Watch traffic at the **busy hour** → spot overloads and complaints → build o
 
 - **Dots** are phone calls, **blue triangles** are dial-up sessions, **magenta diamonds** are broadband
   (brighter = faster). Red flashes are busy signals.
+- **Wiring:** every home needs a drop wire from your network. Pick Wire Homes, click a home or drag along a
+  street: a line crew strings cable along the power company's poles (or underground) and drops a wire to each
+  home. You plan, the crew installs; crews are limited, so hire more when the queue grows. After the tutorial,
+  keep wiring by hand (base price) or let engineering do it (Rules → "Crews wire new customers", +30%).
 - Survive to the end of 2025. Your score is the data your network moved × your reliability grade:
   99.9% wins, 99.99% is a bonus, 99.999% ("five nines") is S+.
 
@@ -30,7 +34,13 @@ Watch traffic at the **busy hour** → spot overloads and complaints → build o
 | R / F | tilt (it's fully 3D) |
 | Space | pause · Z X C = 1× 3× 9× |
 | 1–7 | layers: normal, copper, fiber/backhaul, power/battery, satisfaction, traffic, hazards |
+| L | Wire Homes tool: click a home, or drag along a street |
 | Esc | cancel tool / close panel |
+| Ctrl+Shift+G | god mode panel (testing: jump to any era, money, crews, disasters) |
+
+New game options: **Tutorial** (wire your first home and watch the crew), **Sandbox** (no fines, money tap) and
+**God mode** (testing: jump to any era with or without an autopilot building the network, add money and crews,
+instant builds, trigger disasters).
 
 Time runs on two clocks: a day passes every 90 s at 1× (for traffic analysis), a year every 3 minutes
 (1 minute at 3×, 20 s at 9×). Disasters, fines and line saturation auto-pause the game.
