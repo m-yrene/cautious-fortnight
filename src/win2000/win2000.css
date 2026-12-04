@@ -382,3 +382,49 @@ body.w2k .pl-ui .title-btns { justify-content: flex-end; }
 body.w2k .pl-ui .title-foot { color: #404040; font: 11px var(--font); }
 body.w2k .pl-ui .cont-info { font: 10px var(--font); }
 body.w2k .pl-ui .legend-shapes { background: #000; box-shadow: var(--sunken); }
+
+/* ---------------- wiring tutorial, crews, god mode ---------------- */
+body.w2k .pl-ui .crew-q { color: #000; background: #FFFFE1; box-shadow: 0 0 0 1px #000; font: 10px var(--font); padding: 1px 3px; }
+body.w2k .pl-ui .god-badge { height: 22px; margin: 0 4px; background: var(--face); color: #000; border: 0; box-shadow: var(--raised); font: bold 10px var(--font); letter-spacing: 0; }
+body.w2k .pl-ui .god-badge:active { box-shadow: var(--pressed); }
+body.w2k .pl-ui .coach { animation: none; }
+body.w2k .pl-ui .coach .panel-head > .ico, body.w2k .pl-ui .godp .panel-head > .ico, body.w2k .pl-ui .ff-card .panel-head > .ico { color: #fff; width: 14px; height: 14px; }
+body.w2k .pl-ui .coach-step { color: #D4D0C8; font: 11px var(--font); letter-spacing: 0; }
+body.w2k .pl-ui .coach-body { padding: 8px 8px 8px; }
+body.w2k .pl-ui .coach-text { font: 11px/1.45 var(--font); }
+body.w2k .pl-ui .coach-stages li { background: var(--face); border: 0; box-shadow: var(--thin); color: var(--sh); font: 11px var(--font); }
+body.w2k .pl-ui .coach-stages li.on { color: #000; font-weight: bold; box-shadow: var(--sunken); }
+body.w2k .pl-ui .coach-stages li.done { color: #000; }
+body.w2k .pl-ui .coach-stages li.skip { color: var(--sh); }
+body.w2k .pl-ui .cs-dot { border-radius: 0 !important; border: 0; box-shadow: var(--sunken); background: #fff; width: 13px; height: 13px; }
+body.w2k .pl-ui .coach-stages li.done .cs-dot { background: #fff; color: #000; }
+body.w2k .pl-ui .coach-stages li.on .cs-dot { background: radial-gradient(circle, #000 0 2px, #fff 2.5px); animation: none; }
+body.w2k .pl-ui .coach-stages li.skip .cs-dot { background: var(--face); color: var(--sh); }
+/* classic segmented progress bars */
+body.w2k .pl-ui .coach-bar, body.w2k .pl-ui .ff-bar { height: 18px; background: #fff; border: 0; box-shadow: var(--sunken); padding: 3px; }
+body.w2k .pl-ui .coach-bar > span, body.w2k .pl-ui .ff-bar > span { background: repeating-linear-gradient(90deg, var(--t1) 0 8px, transparent 8px 10px); transition: none; }
+body.w2k .pl-ui .coach-pct { font: 11px var(--font); }
+body.w2k .pl-ui .coach-choice { align-items: flex-start !important; padding: 5px 10px !important; }
+body.w2k .pl-ui .coach-choice b { font: bold 11px var(--font); }
+body.w2k .pl-ui .coach-choice span { font: 11px var(--font); color: #202020; }
+body.w2k .pl-ui .coach-choice:hover { box-shadow: var(--raised) !important; }
+body.w2k .pl-ui .tb-btn.coach-glow { background: #FFFFE1; color: #000; border: 1px dotted #000; box-shadow: 0 0 0 2px var(--t1); animation: w2glow 1s steps(2, start) infinite; }
+@keyframes w2glow { 50% { box-shadow: 0 0 0 2px transparent; } }
+body.w2k .pl-ui .coach-ring span { border-radius: 50% !important; border-color: #ffff00; box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000; }
+body.w2k .pl-ui .coach-ring::after { border-top-color: #ffff00; filter: drop-shadow(1px 1px 0 #000); }
+body.w2k .pl-ui .replay-row { background: var(--face); border: 0; box-shadow: inset 1px 1px var(--sh), inset -1px -1px var(--hl), inset 2px 2px var(--hl), inset -2px -2px var(--sh); }
+body.w2k .pl-ui .god-body { padding: 4px 8px 8px; }
+body.w2k .pl-ui .god-sec { border-bottom: 0; box-shadow: inset 0 -1px var(--hl), inset 0 -2px var(--sh); }
+body.w2k .pl-ui .god-lab { font: 11px var(--font); letter-spacing: 0; text-transform: none; color: #000; }
+body.w2k .pl-ui .god-h { font: bold 11px var(--font); letter-spacing: 0; text-transform: none; color: #000; }
+body.w2k .pl-ui .god-era { background: var(--face); border: 0; box-shadow: var(--raised); font: 11px var(--font); color: #000; }
+body.w2k .pl-ui .god-era:hover { background: var(--face); }
+body.w2k .pl-ui .god-era:active { box-shadow: var(--pressed); }
+body.w2k .pl-ui .god-era b { font: bold 11px var(--font); }
+body.w2k .pl-ui .god-era.past { opacity: 1; color: var(--sh); text-shadow: 1px 1px #fff !important; }
+body.w2k .pl-ui .god-year, body.w2k .pl-ui .god-num { font: 11px var(--mono-w); background: #fff; color: #000; border: 0; box-shadow: var(--sunken); height: 21px; padding: 2px 4px; }
+body.w2k .pl-ui .god-stats { font: 10px var(--mono-w); color: #000; background: #fff; box-shadow: var(--sunken); padding: 4px 5px; }
+body.w2k .pl-ui .ff-back { background: transparent; backdrop-filter: none; }
+body.w2k .pl-ui .ff-card { width: 380px; }
+body.w2k .pl-ui .ff-years { font: 11px var(--font); }
+body.w2k .pl-ui .ff-now { font-weight: bold; }

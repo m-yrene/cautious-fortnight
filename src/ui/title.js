@@ -4,13 +4,20 @@ import { howToPlay } from './panels.js';
 
 const A = ['orange', 'citrus', 'mesa', 'arroyo', 'canyon', 'mission', 'palm', 'vista', 'rancho', 'laurel', 'jacaranda', 'sycamore', 'foothill', 'sunset'];
 const B = ['grove', 'heights', 'valley', 'park', 'hills', 'gardens', 'ranch', 'springs', 'terrace', 'acres', 'flats', 'knolls'];
+const OPTS_KEY = 'partyline.titleopts';
 export const randomSeed = () => `${A[Math.random() * A.length | 0]}-${B[Math.random() * B.length | 0]}-${10 + (Math.random() * 90 | 0)}`;
 
 export function createTitle(ui) {
   const seed = h('input.seed', { type: 'text', value: randomSeed(), spellcheck: 'false', 'aria-label': 'Map seed', maxlength: '40' });
   const reroll = h('button.icon-btn.reroll', { tip: 'Random seed', 'aria-label': 'Random seed', onclick: () => { seed.value = randomSeed(); } }, h('span', { text: '⟳' }));
-  const sandbox = h('input', { type: 'checkbox', id: 'pl-sandbox' });
-  const btnNew = h('button.btn.btn-primary.btn-big', { onclick: () => ui.startNew(seed.value.trim() || randomSeed(), sandbox.checked ? 'sandbox' : 'normal') }, 'New Game');
+  // the title options are remembered in this browser (testers start many games)
+  let opts = {};
+  try { opts = JSON.parse(localStorage.getItem(OPTS_KEY) || '{}') || {}; } catch (e) { opts = {}; }
+  const remember = () => { try { localStorage.setItem(OPTS_KEY, JSON.stringify({ sandbox: sandbox.checked, tutorial: tutorial.checked, god: god.checked })); } catch (e) { /* storage blocked */ } };
+  const sandbox = h('input', { type: 'checkbox', id: 'pl-sandbox', checked: !!opts.sandbox, onchange: () => remember() });
+  const tutorial = h('input', { type: 'checkbox', id: 'pl-tutorial', checked: opts.tutorial !== false, onchange: () => remember() });
+  const god = h('input', { type: 'checkbox', id: 'pl-god', checked: !!opts.god, onchange: () => remember() });
+  const btnNew = h('button.btn.btn-primary.btn-big', { onclick: () => ui.startNew(seed.value.trim() || randomSeed(), sandbox.checked ? 'sandbox' : 'normal', { god: god.checked, tutorial: tutorial.checked }) }, 'New Game');
   const contInfo = h('span.cont-info');
   const btnCont = h('button.btn.btn-big', { onclick: () => ui.continueGame() }, 'Continue', contInfo);
   const btnHelp = h('button.btn.btn-ghost.btn-big', { onclick: () => toggleHelp() }, icon('help'), 'How to Play');
@@ -23,7 +30,10 @@ export function createTitle(ui) {
     h('div.title-new',
       h('label.lab-small', { for: 'pl-seed', text: 'Map seed' }),
       h('div.seed-row', seed, reroll),
-      h('label.check', sandbox, h('span', { text: 'Sandbox ' }), h('span.muted', { text: '(no fines, money tap)' }))),
+      h('div.title-checks',
+        h('label.check', tutorial, h('span', { text: 'Tutorial ' }), h('span.muted', { text: '(wire your first home)' })),
+        h('label.check', sandbox, h('span', { text: 'Sandbox ' }), h('span.muted', { text: '(no fines, money tap)' })),
+        h('label.check', { tip: 'God mode (testing)\nJump to any era, add money and crews, trigger disasters. Ctrl+Shift+G in game.' }, god, h('span', { text: 'God mode ' }), h('span.muted', { text: '(testing)' })))),
     h('div.title-btns', btnNew, btnCont, btnHelp),
     h('div.title-foot', h('span', { text: 'Press ' }), h('kbd', { text: 'H' }), h('span', { text: ' in game for controls · ' }), h('kbd', { text: 'Space' }), h('span', { text: ' pauses' })));
   seed.id = 'pl-seed';
@@ -52,6 +62,7 @@ export function createTitle(ui) {
       setTimeout(() => (save ? btnCont : btnNew).focus({ preventScroll: true }), 30);
     },
     hide() { el.hidden = true; },
+    toggleGod() { god.checked = !god.checked; remember(); },
     escape() { if (!help.hidden) { toggleHelp(false); return true; } return false; },
   };
 }

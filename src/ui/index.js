@@ -9,6 +9,8 @@ import { createPanels } from './panels.js';
 import { createAlerts } from './alerts.js';
 import { createMinimap } from './minimap.js';
 import { createTitle } from './title.js';
+import { createTutorial } from './tutorial.js';
+import { createGod } from './god.js';
 
 const SAVE_KEY = 'partyline.save';
 
@@ -141,6 +143,27 @@ export function createUI(root, sim, renderer) {
   const panels = createPanels(ui);
   const alerts = createAlerts(ui);
   const minimap = createMinimap(ui);
+  const tutorial = createTutorial(ui); ui.tutorial = tutorial;
+  const god = createGod(ui); ui.god = god;
+  ui.replayTutorial = () => {
+    if (title.open || sim.state.over) return;
+    if (hints) { hints.remove(); hints = null; }
+    tools.setTool('inspect');
+    tutorial.start();
+    hud.update();
+  };
+  ui.onTutorialEnd = (how) => { if (how === 'done') showHints(); };
+  // after a god-mode jump: everything on screen is stale
+  ui.afterJump = () => {
+    if (tutorial.active) tutorial.hide();
+    tools.refreshMenu();
+    resetNews();
+    minimap.redraw();
+    panels.refresh();
+    inspector.refresh(true);
+    lastSaveYear = Math.floor(sim.state.time.year);
+    hud.update();
+  };
   ui.togglePanel = (id) => { panels.toggle(id); ui.panelId = panels.id; hud.update(); };
 
   // ---------- layers bar ----------
@@ -231,6 +254,8 @@ export function createUI(root, sim, renderer) {
     lastSaveYear = Math.floor(sim.state.time.year);
     ui.applySettings();
     if (hints) { hints.remove(); hints = null; }
+    god.reset();
+    tutorial.resume();
     hud.update();
   }
   ui.showTitle = () => {
@@ -240,14 +265,16 @@ export function createUI(root, sim, renderer) {
     layer.hidden = true;
     title.show();
   };
-  ui.startNew = (seed, mode) => {
-    sim.newGame({ seed, mode });
+  ui.startNew = (seed, mode, opts = {}) => {
+    sim.newGame({ seed, mode, god: !!opts.god });
+    sim.state.flags.tutorial = opts.tutorial === false ? 'skipped' : undefined;
     title.hide(); layer.hidden = false;
     resetUI();
     sim.setSpeed(1);
-    showHints();
+    if (opts.tutorial === false) showHints();
+    else tutorial.start();
     const co = sim.state.nodes.find(n => n.type === 'co');
-    if (co) ui.focus(co.x, co.y);
+    if (co && !tutorial.active) ui.focus(co.x, co.y);
     ui.saveGame(false);
   };
   ui.continueGame = () => {
@@ -258,7 +285,7 @@ export function createUI(root, sim, renderer) {
     resetUI();
     sim.setSpeed(1);
   };
-  ui.blocked = () => title.open || !!modal || alerts.open;
+  ui.blocked = () => title.open || !!modal || alerts.open || !!ui.busy;
 
   // ---------- sim events ----------
   sim.on('news', n => pushNews(n));
@@ -270,9 +297,17 @@ export function createUI(root, sim, renderer) {
   // ---------- keyboard ----------
   addEventListener('keydown', e => {
     const tg = e.target;
+    if (e.ctrlKey && e.shiftKey && !e.altKey && (e.code === 'KeyG' || e.key === 'G' || e.key === 'g')) {
+      // god mode (testing): on the title screen it ticks the checkbox, in game it toggles the panel
+      e.preventDefault();
+      if (title.open) title.toggleGod();
+      else if (!god.running) god.toggle();
+      return;
+    }
     if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT' || tg.isContentEditable)) { if (e.key === 'Escape') tg.blur(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (title.open) { if (e.key === 'Escape') title.escape(); return; }
+    if (ui.busy) { if (e.key === 'Escape') { god.cancel(); e.preventDefault(); } return; }
     const k = e.key;
     if (k === 'Escape') {
       tooltip.hide();
@@ -280,6 +315,7 @@ export function createUI(root, sim, renderer) {
       else if (alerts.open) { /* a decision is required */ }
       else if (tools.cancel()) { /* cancelled gesture/tool */ }
       else if (panels.id) ui.togglePanel(panels.id);
+      else if (god.open) god.close();
       else if (ui.selection) ui.select(null);
       else if (hints) { hints.remove(); hints = null; }
       e.preventDefault();
@@ -292,6 +328,7 @@ export function createUI(root, sim, renderer) {
     else if (lk === 'x') ui.setSpeed(3);
     else if (lk === 'c') ui.setSpeed(9);
     else if (lk === 'i') tools.setTool('inspect');
+    else if (lk === 'l') tools.setTool('wire');
     else if (lk === 'g') ui.togglePanel('glossary');
     else if (lk === 'h' || k === '?') ui.togglePanel('help');
     else { const L = LAYERS.find(L => L.key === k); if (L) setLayer(layerId === L.id && L.id !== 'none' ? 'none' : L.id); }
@@ -312,18 +349,20 @@ export function createUI(root, sim, renderer) {
   return {
     frame(dt) {
       if (title.open || !sim.state) return;
+      god.frame(dt);
       tHud += dt; tMenu += dt; tPoke += dt;
       if (tHud > 0.25) { tHud = 0; hud.update(); }
       if (tMenu > 2) { tMenu = 0; tools.refreshMenu(); }
       if (tPoke > 0.2) { tPoke = 0; tools.poke(); }
       tools.frame();
       alerts.frame();
+      tutorial.frame();
       inspector.frame(dt);
       panels.frame(dt);
       minimap.frame(dt);
       const y = Math.floor(sim.state.time.year);
       if (lastSaveYear !== y) { if (lastSaveYear != null && !sim.state.over) ui.saveGame(false); lastSaveYear = y; }
     },
-    setLayer, select: ui.select, setTool: id => tools.setTool(id), toast: ui.toast, showTitle: ui.showTitle, _ui: ui,
+    setLayer, select: ui.select, tutorial, god, setTool: id => tools.setTool(id), toast: ui.toast, showTitle: ui.showTitle, _ui: ui,
   };
 }

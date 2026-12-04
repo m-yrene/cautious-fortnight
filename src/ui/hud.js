@@ -45,8 +45,8 @@ export function createHud(ui) {
   cCrews.classList.add('hud-crews');
   cCrews.addEventListener('click', () => ui.togglePanel('company'));
   const crewQ = h('span.crew-q');
-  cCrews.v.append(icon('truck', 'crew-ico'), h('span.crew-n'), crewQ);
-  const godBadge = h('button.god-badge', { tip: 'God mode is on (testing)\nCtrl+Shift+G opens the god panel.', onclick: () => ui.god && ui.god.toggle() }, icon('bolt'), 'GOD');
+  cCrews.v.append(h('span.crew-n'), crewQ);
+  const godBadge = h('button.god-badge', { tip: 'God mode is on (testing)\nCtrl+Shift+G opens the god panel.', onclick: () => ui.god && ui.god.toggle() }, icon('bolt'), h('span.god-badge-t', { text: 'GOD' }));
   godBadge.hidden = true;
   const cScore = cell('Score', 'Score so far\nTerabytes of data moved × your reliability grade multiplier.');
 
@@ -95,9 +95,9 @@ export function createHud(ui) {
     try { wv = sim.workView ? sim.workView() : null; } catch (e) { wv = null; }
     if (wv) {
       const busy = wv.crews.filter(c => c.kind === 'line').length, total = G.crews.line, rBusy = wv.crews.filter(c => c.kind === 'repair').length;
-      setText(cCrews.v.children[1], `${busy}/${total}`);
-      setText(crewQ, wv.queued.length ? `· ${wv.queued.length} queued` : '');
-      setTone(cCrews.v.children[1], busy >= total && wv.queued.length ? 'warn' : '');
+      setText(cCrews.v.children[0], `${busy}/${total}`);
+      setText(crewQ, wv.queued.length ? `+${wv.queued.length}` : '');
+      setTone(cCrews.v.children[0], busy >= total && wv.queued.length ? 'warn' : '');
       cCrews.dataset.tip = `Line crews: ${busy} busy of ${total}${wv.queued.length ? ` · ${wv.queued.length} project${wv.queued.length > 1 ? 's' : ''} queued` : ''}\nRepair crews: ${rBusy} out of ${G.crews.repair} on a job.\nEach line crew works one project at a time: wiring jobs, cable, cabinets, upgrades. Queued projects wait for a free crew. Click to hire crews in the Company panel.`;
     }
     godBadge.hidden = !G.god;

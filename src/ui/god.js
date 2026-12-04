@@ -23,10 +23,11 @@ export function createGod(ui) {
   const yearIn = h('input.god-year', { type: 'number', min: '1984', max: '2025', step: '1', value: '2005', 'aria-label': 'Year to jump to' });
   const eras = TIMELINE.filter(t => t.kind === 'era' && t.y > 1984.01);
   const eraBtns = eras.map(t => {
-    const b = h('button.god-era', { tip: `${t.title}\n${(t.text || '').slice(0, 160)}`, onclick: () => jump(t.y) }, h('b', { text: String(Math.floor(t.y)) }), h('span', { text: t.title }));
+    const b = h('button.god-era', { tip: `${t.title}\n${(t.text || '').slice(0, 160)}`, onclick: () => jump(t.y - 0.004) }, h('b', { text: String(Math.floor(t.y)) }), h('span', { text: t.title }));
     b._y = t.y;
     return b;
   });
+  yearIn.addEventListener('keydown', e => { if (e.key === 'Enter') jump(+yearIn.value); });
   const lineIn = h('input.god-num', { type: 'number', min: '1', max: '99', step: '1', 'aria-label': 'Line crews' });
   const repIn = h('input.god-num', { type: 'number', min: '0', max: '99', step: '1', 'aria-label': 'Repair crews' });
   const instant = h('input', { type: 'checkbox', onchange: () => act({ op: 'opt', key: 'instant', value: instant.checked }) });
@@ -40,7 +41,7 @@ export function createGod(ui) {
     h('div.panel-body.god-body',
       sec('Jump to',
         h('div.god-eras', eraBtns),
-        h('div.god-row', h('label.lab-small', { text: 'Year' }), yearIn, btn('Go', () => jump(+yearIn.value + 0.01), 'Jump to the start of that year')),
+        h('div.god-row', h('label.god-lab', { text: 'Year' }), yearIn, h('button.btn.btn-small.god-go', { onclick: () => jump(+yearIn.value), tip: 'Jump to the start of that year' }, 'Go')),
         h('label.check.god-check', autopilot, h('span', { text: 'Autopilot builds the network on the way' })),
         h('p.blk-note', { text: 'Off: time-skip only (alerts take their default answer; nothing gets built).' })),
       sec('Company',
@@ -48,7 +49,7 @@ export function createGod(ui) {
           btn('Finish all projects', () => act({ op: 'finish' }), 'Completes every queued and active project now'),
           btn('Repair everything', () => act({ op: 'repair' })),
           btn('Wire all homes', () => act({ op: 'wireAll' }), 'Gives every reachable home a drop at once (no street cable drawn)')),
-        h('div.god-row', h('label.lab-small', { text: 'Line crews' }), lineIn, h('label.lab-small', { text: 'Repair' }), repIn,
+        h('div.god-row', h('label.god-lab', { text: 'Line crews' }), lineIn, h('label.god-lab', { text: 'Repair' }), repIn,
           btn('Set', () => act({ op: 'crews', line: Math.round(+lineIn.value || 1), repair: Math.round(+repIn.value || 0) }))),
         h('label.check.god-check', instant, h('span', { text: 'Instant build' }), h('span.muted', { text: ' (projects finish at once)' })),
         h('label.check.god-check', noDis, h('span', { text: 'No disasters' }))),
@@ -99,8 +100,10 @@ export function createGod(ui) {
     if (!ff) return;
     const secs = ((performance.now() - ff.t0) / 1000).toFixed(1);
     ff = null;
+    if (cancelled && sim.cancelFastForward) sim.cancelFastForward();
     ffBack.hidden = true;
     ui.busy = false;
+    ui.autoPaused = false; // the jump answered (or skipped) every alert on the way
     sim.state.time.paused = true;
     ui.afterJump();
     ui.toast(cancelled ? `Fast-forward stopped in ${Math.floor(G().time.year)}. Paused.` : `Arrived: ${Math.floor(G().time.year)} (${secs} s). Paused: press Space to play.`, cancelled ? 'warn' : 'ok', 5000);

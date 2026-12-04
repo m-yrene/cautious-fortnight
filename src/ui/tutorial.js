@@ -68,6 +68,27 @@ export function createTutorial(ui) {
     if (!id || !ui.tools) return;
     for (const b of ui.tools.el.querySelectorAll('.tb-btn')) if (b._id === id) { glowBtn = b; b.classList.add('coach-glow'); }
   }
+  // The first home should show the whole installation: a few tiles of street cable, then the drop.
+  // Start from the sim's pick and, if its street already carries our cable, look for a nearby home
+  // whose job (per sim.estimate) strings 3–8 tiles of cable.
+  function pickTarget() {
+    const t = sim.tutorialTarget();
+    if (!t) return null;
+    const e0 = sim.estimate('wire', { ids: [t.id] });
+    if (e0.ok && e0.tiles && e0.tiles.length >= 3) return t.id;
+    const co = sim.state.nodes.find(n => n.type === 'co');
+    const ref = co || t;
+    const d = b => Math.abs(b.x - ref.x) + Math.abs(b.y - ref.y);
+    const cands = sim.state.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && !b.biz).sort((a, b) => d(a) - d(b));
+    let second = null;
+    for (const b of cands) {
+      const e = sim.estimate('wire', { ids: [b.id] });
+      const n = e.ok && e.tiles ? e.tiles.length : 0;
+      if (n >= 3 && n <= 8) return b.id;
+      if (n >= 1 && n <= 16 && second == null) second = b.id;
+    }
+    return second != null ? second : t.id;
+  }
   function pause() { if (!sim.state.time.paused) sim.state.time.paused = true; }
   function lookAt(x, y) { ui.focus(x, y, 1.6); }
 
@@ -98,7 +119,8 @@ export function createTutorial(ui) {
     } else if (step === 'watch') {
       setText(title, 'The crew is on it');
       setText(text, 'Waiting for a free line crew…');
-      const list = h('ol.coach-stages', STAGES.map(([k, label]) => h('li', { 'data-stage': k }, h('span.cs-dot', icon('check')), h('span', { text: label }))));
+      const list = h('ol.coach-stages', STAGES.map(([k, label]) => h('li', { 'data-stage': k, class: k === 'cable' && T.noCable ? 'skip' : null, tip: k === 'cable' && T.noCable ? 'Your cable already runs along this street: only the drop is needed.' : null },
+        h('span.cs-dot', icon('check')), h('span', { text: k === 'cable' && T.noCable ? 'Street cable (already there)' : label }))));
       const bar = h('div.coach-bar', h('span'));
       const pct = h('span.coach-pct.mono');
       extra.append(list, h('div.coach-prog', bar, pct));
@@ -141,11 +163,12 @@ export function createTutorial(ui) {
       // accept any wiring job; follow the home we pointed at if it is in it
       const homes = (sim.state.projects.find(p => p.id === r.id) || {}).homes || (args.ids || []);
       const tgt = homes.includes(T.target) ? T.target : homes[0] != null ? homes[0] : T.target;
-      go('watch', { job: r.id, target: tgt });
+      const proj = sim.state.projects.find(p => p.id === r.id);
+      go('watch', { job: r.id, target: tgt, noCable: !!(proj && proj.steps && !proj.steps.some(st => st[0] === 0)) });
       ui.setSpeed(1);
     } else if (T.step === 'drag') {
       go('choice');
-      ui.toast('Nice: one job, a whole street. The crews will get to it.', 'ok');
+      if (args.path && r.homes > 1) ui.toast(`Nice: ${r.homes} homes in one job. The crews will get to it.`, 'ok');
     }
   });
   sim.on('wired', ({ id }) => {
@@ -192,7 +215,7 @@ export function createTutorial(ui) {
       return;
     }
     const si = stageIdx(crew.stage);
-    setText(text, `${crew.stageLabel}. ${STAGE_TEXT[crew.stage] || ''}`);
+    setText(text, STAGE_TEXT[crew.stage] || `${crew.stageLabel}…`);
     if (list) [...list.children].forEach((li, i) => { li.classList.toggle('done', i < si); li.classList.toggle('on', i === si); });
     if (bar) bar.style.width = (crew.progress * 100).toFixed(1) + '%';
     if (pct) setText(pct, Math.round(crew.progress * 100) + '%');
@@ -209,8 +232,7 @@ export function createTutorial(ui) {
     get step() { return T ? T.step : null; },
     // start from the top (new game, or Replay from the help panel)
     start() {
-      const t = sim.tutorialTarget();
-      T = { step: 'intro', target: t ? t.id : null, job: null };
+      T = { step: 'intro', target: pickTarget(), job: null };
       save(); built = null;
       pause();
       if (ui.panelId) ui.togglePanel(ui.panelId);

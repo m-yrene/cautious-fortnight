@@ -625,7 +625,9 @@ export const ACTIONS = {
     spend(S, plan.cost);
     const first = S.bById.get(plan.homes[0]);
     const st = serviceTile(S, first) || [first.x, first.y];
-    const p = addProject(S, { kind: 'wire', label: `Wire ${n} home${n > 1 ? 's' : ''}`, dur: plan.dur, steps: plan.steps, homes: plan.homes, auto: !!auto, x: st[0], y: st[1], after: [...(after || []), ...plan.after], apply: { t: 'none' } });
+    // while the tutorial runs, crews work slowly enough to watch every stage
+    const tut = G.flags.tutorial && typeof G.flags.tutorial === 'object' ? 2.5 : 1;
+    const p = addProject(S, { kind: 'wire', label: `Wire ${n} home${n > 1 ? 's' : ''}`, dur: plan.dur * tut, steps: plan.steps, homes: plan.homes, auto: !!auto, x: st[0], y: st[1], after: [...(after || []), ...plan.after], apply: { t: 'none' } });
     p.w = stepWeights(p);
     G._rev.work = (G._rev.work || 0) + 1;
     return ok(plan.cost, quiet ? '' : `Line crew scheduled: ${msg}`, { id: p.id, homes: n });

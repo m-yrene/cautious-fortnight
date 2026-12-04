@@ -220,6 +220,9 @@ export function createSim() {
         prewire(S, G.buildings.filter(b => b.wired && !b.fiber));
       }
       G.fdist = G.fdist || {};
+      // transient totals the HUD reads (normally set at month-end)
+      G._lines = 0; G._waiting = 0; G._bb = 0;
+      for (const b of G.buildings) { G._lines += b.lines || 0; G._waiting += b.waiting || 0; G._bb += b.bb || 0; }
       refreshOutages(S);
       G.time.paused = true;
       S.emit('loaded');
@@ -330,8 +333,16 @@ export function createSim() {
     const cands = G.buildings.filter(b => !(b.wired || b.fiber || b.constructing || !b.cnode || b.voiceQ <= 0 || pending.has(b.id)));
     const d = b => (co ? Math.abs(b.x - co.x) + Math.abs(b.y - co.y) : 0) + (b.kind === 'sfh' ? 0 : 12);
     cands.sort((a, b) => d(a) - d(b));
-    let best = null;
-    for (const b of cands.slice(0, 25)) if (S.estimate('wire', { ids: [b.id] }).ok) { best = b; break; }
+    // best first job shows every stage: a few tiles of new street cable, then the drop
+    let best = null, fallback = null, bs = Infinity;
+    for (const b of cands.slice(0, 40)) {
+      const e = S.estimate('wire', { ids: [b.id] });
+      if (!e.ok) continue;
+      if (!fallback) fallback = b;
+      const n = e.tiles.length, score = n >= 3 && n <= 8 ? d(b) : n >= 1 && n <= 16 ? 1000 + d(b) : Infinity;
+      if (score < bs) { bs = score; best = b; }
+    }
+    best = best || fallback;
     return best ? { id: best.id, x: best.x, y: best.y } : null;
   };
 
@@ -344,7 +355,7 @@ export function createSim() {
     const target = Math.min(year, END_YEAR - 0.02);
     const t0 = Date.now();
     let lastM = Math.floor(G.time.year * 12);
-    if (G._ffStart == null) { G._ffStart = G.time.year; if (autopilot) autopilotMonth(S); }
+    if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; if (autopilot) autopilotMonth(S); }
     while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
       if (autopilot) autopilotAlerts(S); else skipAlerts();
       const m = Math.floor(G.time.year * 12);
@@ -354,12 +365,13 @@ export function createSim() {
     const done = G.time.year >= target || G.over;
     if (done) {
       if (autopilot) autopilotAlerts(S); else skipAlerts();
-      G._ffStart = null; G.time.paused = true;
+      G._ffStart = null; G._ffTarget = null; G.time.paused = true;
       G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1;
       S.emit('fastforward', { year: G.time.year });
     }
     return { done, year: G.time.year };
   };
+  S.cancelFastForward = () => { const G = S.state; G._ffStart = null; G._ffTarget = null; G.time.paused = true; G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1; };
   function skipAlerts() {
     const G = S.state;
     while (G.alerts.length) {
