@@ -14,12 +14,17 @@ A running record of what has been built, why, how it was checked, and what is st
 | Balance | Scripted bot (`tools/bot.mjs 2026`, auto-wiring on) finishes profitable on all five test seeds: party-line 99.98% B 725k; alpha 99.97% B 666k; bravo 99.96% B 875k; charlie 99.96% B 1.0M; delta 99.96% B 754k |
 | Tests | `tools/actions-test.mjs` (every player action across the eras incl. wiring and god mode, fast-forward, save/reload): no errors |
 | Browser check | Headless Chromium end-to-end on both editions: no console errors |
-| Merged PRs | m-yrene/cautious-fortnight#2 (the game), m-yrene/cautious-fortnight#3 (Windows 2000 edition), m-yrene/cautious-fortnight#4 (progress note) |
-| Open PRs | m-yrene/cautious-fortnight#5 (v0.2: wiring, poles on sidewalks, visible crews, tutorial, god mode) |
+| Merged PRs | m-yrene/cautious-fortnight#2 (the game), m-yrene/cautious-fortnight#3 (Windows 2000 edition), m-yrene/cautious-fortnight#4 (progress note), m-yrene/cautious-fortnight#5 (v0.2: wiring, poles on sidewalks, visible crews, tutorial, god mode) |
+| Playtest builds | v0.2 of both editions published as private claude.ai artifacts (owner only) |
 
 ## Log
 
-### 2026-12-04 — v0.2: wiring, power poles on sidewalks, visible crews, tutorial, god mode (m-yrene/cautious-fortnight#5)
+### 2026-12-04 — Progress note after the v0.2 merge
+- m-yrene/cautious-fortnight#5 merged; *Current state* moved it from open to merged PRs.
+- Published v0.2 of the standard and Windows 2000 editions as private claude.ai artifacts for playtesting
+  (same build as the merge). Saving and export may be blocked inside the artifact viewer, as before.
+
+### 2026-12-04 — v0.2: wiring, power poles on sidewalks, visible crews, tutorial, god mode (m-yrene/cautious-fortnight#5, merged)
 Owner's playtest notes: poles stood in the street; poles should be everywhere at first and go up as homes are built
 (ride them or go underground); early game needs a wiring mechanic (plan, crew installs, visible progress bar),
 crews limiting installs and repairs, a tutorial, SimCity 4-style crews on every upgrade, cabinets built in visible
