@@ -51,4 +51,5 @@ node tools/actions-test.mjs   # exercises every player action across the eras
 
 Architecture and the sim/renderer/UI contract: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 Design notes on the original pitch: [`docs/PITCH_ANALYSIS.md`](docs/PITCH_ANALYSIS.md).
+What's been built, why, and what's open: [`docs/PROGRESS.md`](docs/PROGRESS.md).
 All tunable numbers (tech timeline, prices, demand curves, glossary) live in `src/config.js`.
