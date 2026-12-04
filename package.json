@@ -1,0 +1,17 @@
+{
+  "name": "party-line-traffic-engineer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Party Line: Traffic Engineer — a browser telecom network builder, 1984 to 2025",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "dependencies": {
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
