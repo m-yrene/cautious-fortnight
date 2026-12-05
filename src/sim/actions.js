@@ -12,6 +12,7 @@ import { creditLimitOf, bbPrice } from './economy.js';
 import { removeLink, refreshOutages, isPowered, godDisaster } from './events.js';
 import { registerSimRouting } from './routing.js';
 import { inArea } from './areas.js';
+import { ispRehome } from './isps.js';
 
 const ok = (cost, msg = '', extra = {}) => ({ ok: true, cost, msg, ...extra });
 const no = (msg, cost = 0) => ({ ok: false, cost, msg });
@@ -215,7 +216,8 @@ function connectNow(S, b) {
   b.lines += add; b.waiting = Math.max(0, want - b.lines); if (!b.waiting) b.waitMo = 0;
 }
 
-// Copper lines on each CO's switch ports and each cabinet (normally counted at month-end by monthly()).
+// Copper lines on each CO's switch ports and each cabinet (normally counted at month-end by monthly()),
+// plus the local ISPs' PRI channels on their office's ports (isps.js ispMonthly adds them at month-end).
 export function countPorts(S) {
   const G = S.state;
   for (const n of G.nodes) { if (n.type === 'co') { n._portLines = 0; n._newLines = 0; } if (n.type === 'cab') n._lineUse = 0; }
@@ -226,6 +228,7 @@ export function countPorts(S) {
     if (co) co._portLines += b.lines;
     if (n.type === 'cab') n._lineUse += b.lines;
   }
+  for (const n of G.nodes) if (n.type === 'isp' && n.lines > 0 && n.co != null) { const co = S.nodeById.get(n.co); if (co && co.type === 'co') co._portLines += n.lines; }
 }
 
 // Auto-routed cable path (A* over the map), cached so estimate() and act() price the same path cheaply.
@@ -596,12 +599,41 @@ export const ACTIONS = {
     if (n.type === 'co' && G.buildings.some(b => b.cnode === n.id && b.lines > 0)) return no('Move its customers to another serving area first');
     if (G.nodes.some(x => x.parent === n.id && x.type !== 'tower')) return no('Other sites hang off this one');
     if (dry) return ok(0, `Remove ${n.name}`);
-    if (n.link) removeLink(S, n.link);
+    // every cable that ends here goes with the site: its own uplink, and cell-site / ISP backhaul that
+    // terminated on it (removeLink cancels their jobs and clears the far end's backhaul)
+    const lost = [];
+    for (const k of G.links.slice()) {
+      if (k.a !== id && k.b !== id) continue;
+      const far = S.nodeById.get(k.a === id ? k.b : k.a);
+      if (far && far.backhaul === k.id) lost.push(far);
+      removeLink(S, k.id);
+    }
+    // wiring jobs that were waiting to start from this cabinet (plant.js networkTargets) are called off with
+    // it, and so is anything queued behind them: their cable would hang off a site that no longer exists
+    const gone = new Set(G.projects.filter(p => p.apply && p.apply.id === id).map(p => p.id));
     G.nodes = G.nodes.filter(x => x.id !== id);
     cancelProjectsFor(S, { nodeId: id });
+    let called = 0;
+    for (let g = 0; g < 50; g++) {
+      const dep = G.projects.filter(p => p.kind === 'wire' && p.after && p.after.some(a => gone.has(a)));
+      if (!dep.length) break;
+      for (const p of dep) gone.add(p.id);
+      G.projects = G.projects.filter(p => !dep.includes(p));
+      called += dep.length;
+    }
+    if (called) { G._rev.work = (G._rev.work || 0) + 1; S.news(`${called} wiring job${called > 1 ? 's' : ''} waiting on ${n.name} ${called > 1 ? 'were' : 'was'} called off.`, 'warn', n.x, n.y); }
     // a fiber hub hands its OLT ports back to the CO
     if (n.type === 'cab' && n.kind === 'fdh') { const co = S.nodeById.get(n.parent); if (co && co.olt) co.olt.ports = Math.max(0, co.olt.ports - (n.oltPorts ?? Math.max(1, Math.ceil(unitsInRect(S, n.rect) * 0.6 / 32)))); }
-    S.reindex(); assignServing(S); refreshOutages(S); G._rev.network++;
+    S.reindex(); assignServing(S);
+    if (n.type === 'co') ispRehome(S); // local ISPs on its ports move to whichever office serves their building now
+    // cell sites that lost their backhaul ask for it again
+    const liveCO = G.nodes.some(x => x.type === 'co' && isLive(x));
+    for (const t of lost) if (t.type === 'tower') {
+      t.short = 0; t.declined = false;
+      if (liveCO) S.alert({ kind: 'tower', title: `${t.name} Lost Its Backhaul`, text: `${n.name} is gone and so is the circuit that carried ${t.name}. The carrier still needs ${(t.needMbps || 0).toFixed(1)} Mbit/s of backhaul and will pay for it again.`,
+        choices: [{ key: 'tower_build', label: 'Build backhaul from the nearest CO' }, { key: 'ok', label: 'Decline' }], terms: ['Backhaul', 'T1'], focus: { x: t.x, y: t.y }, nodeId: t.id });
+    }
+    refreshOutages(S); G._rev.network++; G._rev.layer++;
     return ok(0, `${n.name} removed`);
   },
 

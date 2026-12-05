@@ -50,6 +50,28 @@ function closeIsp(S, n) {
   S.news(`${n.name} closed its modem racks: dial-up is fading.`, 'comp', n.x, n.y);
 }
 
+// The Central Office an ISP's PRI lines come from: the one serving its building.
+function servingCO(S, n) {
+  const b = S.bById.get(n.bId);
+  const node = b && b.node ? S.nodeById.get(b.node) : null;
+  return node ? (node.type === 'co' ? node : coOf(S, node)) : null;
+}
+// A Central Office was removed (actions.js demolish, after assignServing): ISPs whose office is gone move
+// to the office that serves their building now (or to none). Their PRI lines are re-provisioned at the next
+// month-end, and backhaul that ran to the old office is gone (they order again when they need it).
+export function ispRehome(S) {
+  const G = S.state;
+  for (const n of ispNodes(S)) {
+    if (n.co != null && S.nodeById.get(n.co)) continue;
+    const co = servingCO(S, n);
+    n.co = co ? co.id : null; n.lines = 0;
+    const l = n.backhaul ? S.linkById.get(n.backhaul) : null;
+    if (n.backhaul && (!l || !S.nodeById.get(l.b))) { if (l) removeLink(S, l.id); n.backhaul = null; }
+    if (!n.backhaul) n.askedAt = 0;
+    G._rev.network++;
+  }
+}
+
 // Monthly (called from economy.monthly right after rev.isps is computed): open/close ISPs, size their PRI
 // lines from last month's rival dial-up peak, take CO ports, book revenue (replaces rev.isps' per-Erlang
 // estimate), and order backhaul when their modem data outgrows their own leased lines.
@@ -69,9 +91,7 @@ export function ispMonthly(S, rev) {
   const kbps = curveAt(MODEM_KBPS, y);
   let ch = 0, bh = 0;
   for (const n of isps) {
-    const b = S.bById.get(n.bId);
-    const node = b && b.node ? S.nodeById.get(b.node) : null;
-    const co = node ? (node.type === 'co' ? node : coOf(S, node)) : null;
+    const co = servingCO(S, n);
     const Ei = E * n.weight / wsum;
     n.want = Math.ceil((Ei * ISPS.headroom + ISPS.spare) / ISPS.priChannels) * ISPS.priChannels;
     n.co = co ? co.id : null;
