@@ -49,7 +49,26 @@ export function trafficStep(S, dh, dy) {
   }
   for (const l of G.links) { l._E = 0; l._mb = 0; l._load = l._load || { voiceUtil: 0, dataUtil: 0, block: 0, peakBlock: 0, peakUtil: 0 }; }
 
-  // 1) building demand → serving node
+  // Share of this step for which a node's serving chain is down (0 up … 1 down all step). Damage, a cut
+  // or missing feeder and a dead parent last the whole step; a power failure that ends inside the step
+  // only covers its part of it (outages start on step boundaries, so only their end needs prorating).
+  const y0 = G.time.year - dy;
+  const fracMemo = new Map();
+  const outFrac = (n, depth = 0) => {
+    if (!n || depth > 12) return 1;
+    let f = fracMemo.get(n.id);
+    if (f !== undefined) return f;
+    f = !n.out ? 0 : !n.dmg && n.powerFailUntil ? Math.max(0, Math.min(1, (n.powerFailUntil - y0) / dy)) : 1;
+    if (f < 1 && n.type === 'cab') {
+      const l = S.linkById.get(n.link);
+      f = !l || l.constructing || l.dmg > 0 || n.constructing ? 1 : Math.max(f, outFrac(S.nodeById.get(n.parent), depth + 1));
+    }
+    fracMemo.set(n.id, f);
+    return f;
+  };
+
+  // 1) building demand → serving node. Traffic offered while the line is out of service is collected in
+  // _outE/_outData (attempts that all fail); the rest is carried and may block further up.
   let totalLines = 0;
   for (const b of G.buildings) {
     if (!b.node || b.constructing) { b._act = null; continue; }
@@ -62,33 +81,40 @@ export function trafficStep(S, dh, dy) {
     if (!b._act) b._act = { voice: 0, dial: 0, data: 0 };
     b._act.voice = voiceE; b._act.dial = dialE; b._act.data = dataMb;
     totalLines += b.lines;
-    if (b.out) { n._outE += voiceE + dialE; n._outData += b.bb * dBB; continue; }
-    n._vE += voiceE; n._dE += dialE; n._mb += dataMb; n._lines += b.lines; n._subs += b.bb;
-    n._dataUnits += b.bb * (biz ? dBBbiz : dBB);
+    const dataU = b.bb * (biz ? dBBbiz : dBB);
+    let f = outFrac(n);
+    // out for a reason of its own (line trouble, drop down, dead ONT): the whole step
+    if (b.out && (f === 0 || b.outUntil > y0 || b.dropDmgUntil > y0)) f = 1;
+    if (f > 0) { n._outE += (voiceE + dialE) * f; n._outData += dataU * f; if (f >= 1) continue; }
+    const g = 1 - f;
+    n._vE += voiceE * g; n._dE += dialE * g; n._mb += dataMb * g; n._lines += b.lines; n._subs += b.bb;
+    n._dataUnits += dataU * g;
   }
   G._totalLines = totalLines;
 
   // 2) cabinets: compute their uplink loads and push to the CO
   const cos = [];
+  // failed attempts behind a cabinet count at its CO (once); with no CO to count them, straight into the totals
+  let orphanE = 0, orphanData = 0;
+  const passOut = (n, co) => {
+    if (!n._outE && !n._outData) return;
+    for (let p = n, d = 0; !co && p && d < 12; d++) { p = S.nodeById.get(p.parent); if (p && p.type === 'co') co = p; }
+    if (co && !co.constructing) { co._outE += n._outE; co._outData += n._outData; }
+    else { orphanE += n._outE; orphanData += n._outData; }
+  };
   for (const n of G.nodes) {
     if (n.type === 'co') { cos.push(n); continue; }
-    if (n.type !== 'cab' || n.constructing) continue;
+    if (n.type !== 'cab') continue;
     const co = coOf(S, n);
     const l = S.linkById.get(n.link);
-    // short power failures only cover part of this step's era time: prorate them
-    const pf = n.out && !n.dmg && n.powerFailUntil ? Math.max(0, Math.min(1, (n.powerFailUntil - (G.time.year - dy)) / dy)) : 1;
-    if (n.out && pf < 1 && co && l) {
-      const f = pf;
-      n._outE += (n._vE + n._dE) * f; n._outData += n._dataUnits * f;
-      co._outE += (n._vE + n._dE) * f; co._outData += n._dataUnits * f;
-      n._vE *= 1 - f; n._dE *= 1 - f; n._mb *= 1 - f; n._dataUnits *= 1 - f;
-    } else if (n.out || !co || !l) {
-      // cabinet down or disconnected: all its demand fails
+    if (n.constructing || !co || !l || outFrac(n) >= 1) {
+      // cabinet down or disconnected: whatever demand is still on it fails
       n._outE += n._vE + n._dE; n._outData += n._dataUnits; n._vE = n._dE = n._mb = 0; n._dataUnits = 0;
-      if (co) { co._outE += n._outE; co._outData += n._outData; }
-      n._load.block = 1; n._load.dataUtil = 0;
+      passOut(n, co);
+      if (!n.constructing) { n._load.block = 1; n._load.dataUtil = 0; }
       continue;
     }
+    passOut(n, co);
     // power: powered cabinets on battery may die
     let block = 0, util = 0;
     if (n.kind === 'dlc' || n.kind === 'fttn') {
@@ -139,8 +165,10 @@ export function trafficStep(S, dh, dy) {
     const direct = co._vE + co._dE; // includes cabinet-passed (set above) — compute switch load:
     const switchE = (direct - (co._vEfiber || 0));
     const paths = Math.max(1, co.ports * sw.conc);
-    const coPf = co.out && !co.dmg && co.powerFailUntil ? Math.max(0, Math.min(1, (co.powerFailUntil - (G.time.year - dy)) / dy)) : 1;
-    const bSw = co.out ? coPf : erlangB(switchE, paths);
+    // an office that is down for part of the step carries its full load for the rest of it (step 1 already
+    // counted the dead part as failed attempts); down all step, nothing gets through
+    const coF = outFrac(co);
+    const bSw = coF >= 1 ? 1 : erlangB(switchE / (1 - coF), paths);
     // dial-up split
     const ispOn = G.isp.enabled && co.modems > 0;
     const ourShare = ispOn ? (G._dialOurs ?? 0.3) : 0;
@@ -283,6 +311,7 @@ export function trafficStep(S, dh, dy) {
     co._bLd = bLd; co._uData = uData;
     co._cabBlockE = 0; co._cabCongest = 0; co._fiberE = 0; co._vEfiber = 0;
   }
+  att += orphanE + orphanData; fail += orphanE + orphanData; causes.outage += orphanE + orphanData;
   for (const n of G.nodes) if (n.type === 'cab') {
     n._load.peakBlock = Math.max(n._load.peakBlock * PEAK_DECAY, n._capBlock || 0);
     n._capBlock = 0;
@@ -296,9 +325,10 @@ export function trafficStep(S, dh, dy) {
   for (const c in causes) { st.mCause[c] = (st.mCause[c] || 0) + causes[c] * scaleH; st.yCause = st.yCause || {}; st.yCause[c] = (st.yCause[c] || 0) + causes[c] * scaleH; }
   G._live = { ldE, transitMb, bHubLd, uTransit, att, fail };
 
-  // saturation auto-pause: any CO switch or hub LD blocking > 5% at this moment
+  // saturation auto-pause: any CO switch or hub LD blocking > 5% at this moment (an office that is out
+  // is an outage with its own alerts, not congestion)
   if (G.settings.autopause.saturation && !G._satWarned) {
-    const worst = Math.max(bHubLd, ...cos.map(c => c._bSw || 0));
+    const worst = Math.max(bHubLd, ...cos.map(c => c.out || c.constructing ? 0 : c._bSw || 0));
     if (worst > 0.05 && att > 5) {
       G._satWarned = G.time.year + 0.5;
       S.autopause('Line saturation: callers are hearing busy signals (' + (worst * 100).toFixed(1) + '% blocked). Check the Traffic layer.');
