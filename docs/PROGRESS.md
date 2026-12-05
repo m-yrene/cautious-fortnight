@@ -17,7 +17,7 @@ A running record of what has been built, why, how it was checked, and what is st
 | Browser check | Headless Chromium end-to-end on both editions: no console errors |
 | Merged PRs | m-yrene/cautious-fortnight#2 (the game), m-yrene/cautious-fortnight#3 (Windows 2000 edition), m-yrene/cautious-fortnight#4 (progress note), m-yrene/cautious-fortnight#5 (v0.2: wiring, poles on sidewalks, visible crews, tutorial, god mode), m-yrene/cautious-fortnight#6 (progress note) |
 | Open PRs | m-yrene/cautious-fortnight#7 (audit fixes and playtest notes, `docs/FIX_PLAN.md`) |
-| Playtest builds | v0.2 of both editions published as private claude.ai artifacts (owner only) |
+| Playtest builds | v0.3 (this PR's build) of both editions published as private claude.ai artifacts (owner only), next to v0.2 for comparison |
 
 ## Log
 
@@ -75,6 +75,8 @@ UI) produced the bug list; fixes were built by nine agents in separate worktrees
   - Full OLTs stalled fiber cutovers under the auto rules; the auto-ports rule now adds PON ports.
   - ~1% of lots sat on street stubs cut off by the freeway or wash; they no longer develop.
   - Win2000 Network menu showed its separator as an "undefined" item.
+- **Playtest builds:** v0.3 of the standard and Windows 2000 editions published as private claude.ai artifacts
+  (same build as `5011f2e`).
 - **Checked:** `node tools/actions-test.mjs` 0 errors; `tools/routing-check.mjs`; bot on five seeds (table above);
   headless Chromium on both editions with real clicks (route tool, tract chooser, crew click → card + route, menus,
   bridges/overpasses/diagonal screenshots), no console errors.
