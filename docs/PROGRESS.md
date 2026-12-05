@@ -15,11 +15,15 @@ A running record of what has been built, why, how it was checked, and what is st
 | Balance | Scripted bot (`tools/bot.mjs 2026`) finishes profitable with zero debt and a win on all five test seeds: party-line 99.98% B 1.2M ($63M cash); alpha 99.97% B 906k ($55M); bravo 99.94% B 1.0M ($46M); charlie 99.97% B 1.2M ($55M); delta 99.95% B 1.1M ($29M). Availability now counts outages behind cabinets; the bot fits ONT batteries. ~45 s per seed |
 | Tests | `tools/actions-test.mjs` (every player action succeeds in its own era, refusals are checked by reason, real `wireRoute`/`addTract`/`removeTract` calls, regression checks for fast-forward, fiber tracts, demolition and port counts; exits non-zero on failure): 0 errors; `tools/routing-check.mjs` (tracts, routes, flow legs, ISPs, power components) |
 | Browser check | Headless Chromium end-to-end on both editions: no console errors |
-| Merged PRs | m-yrene/cautious-fortnight#2 (the game), m-yrene/cautious-fortnight#3 (Windows 2000 edition), m-yrene/cautious-fortnight#4 (progress note), m-yrene/cautious-fortnight#5 (v0.2: wiring, poles on sidewalks, visible crews, tutorial, god mode), m-yrene/cautious-fortnight#6 (progress note), m-yrene/cautious-fortnight#7 (v0.3: audit fixes and playtest notes, `docs/FIX_PLAN.md`) |
-| Open PRs | m-yrene/cautious-fortnight#8 (second audit: reliability accounting, save/load, UI, renderer) |
+| Merged PRs | m-yrene/cautious-fortnight#2 (the game), m-yrene/cautious-fortnight#3 (Windows 2000 edition), m-yrene/cautious-fortnight#4 (progress note), m-yrene/cautious-fortnight#5 (v0.2: wiring, poles on sidewalks, visible crews, tutorial, god mode), m-yrene/cautious-fortnight#6 (progress note), m-yrene/cautious-fortnight#7 (v0.3: audit fixes and playtest notes, `docs/FIX_PLAN.md`), m-yrene/cautious-fortnight#8 (second audit: reliability accounting, save/load, UI, renderer) |
+| Open PRs | none |
 | Playtest builds | v0.3 of both editions published as private claude.ai artifacts (owner only), next to v0.2; the build from m-yrene/cautious-fortnight#8 is not published yet |
 
 ## Log
+
+### 2026-12-05 — Progress note after the second-audit merge
+- m-yrene/cautious-fortnight#8 merged; *Current state* moved it from open to merged PRs. Its build is not published as a
+  playtest artifact yet.
 
 ### 2026-12-05 — Second audit: reliability accounting, save/load, UI and renderer fixes (m-yrene/cautious-fortnight#8)
 The owner asked for a re-review of `main` after v0.3 and then for every open finding to be fixed. The review re-checked
