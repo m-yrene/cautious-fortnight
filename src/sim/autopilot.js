@@ -1,6 +1,7 @@
 // The autopilot: a reasonably competent scripted engineer. Used by tools/bot.mjs for balancing and by
 // god mode's "jump to year" to build the network on the way. Plays only through S.act like a player.
 import { clusters } from './automation.js';
+import { vectoringYear } from './network.js';
 
 export function autopilotAlerts(S) {
   const G = S.state;
@@ -28,13 +29,20 @@ function nearFree(S, x, y, foot = 1) {
   return null;
 }
 
-export function autopilotMonth(S) {
+// The network rules the autopilot plays with. It sets them on G.rules; a caller that borrows the player's
+// game (god mode's jump, sim.fastForward) puts the player's own rules back afterwards.
+export function autopilotRules(S) {
   const G = S.state, y = G.time.year;
-  const act = (name, args) => { const r = S.act(name, args); if (!r.ok && S._apFail) S._apFail(name, args, r); return r; };
-  // rules
   G.rules.autoPorts = 'auto'; G.rules.autoTrunks = 'auto'; G.rules.autoConnect = 'auto';
   if (y >= 1995) { G.rules.longLoops = 'auto-cabinet'; G.rules.newCO = 'auto-co'; G.rules.autoBatteries = 'auto'; }
   if (y >= 2008) G.rules.autoFttp = '$5k/mo';
+}
+
+export function autopilotMonth(S) {
+  const G = S.state, y = G.time.year;
+  const act = (name, args) => { const r = S.act(name, args); if (!r.ok && S._apFail) S._apFail(name, args, r); return r; };
+  if (S._apTurn) S._apTurn(G.time.day); // test hook (like _apLog / _apFail): one call per month played
+  autopilotRules(S);
   const cos = G.nodes.filter(n => n.type === 'co');
 
   // day one: most of the served town is waiting for its first drop. Wire it by hand (no auto-wiring premium),
@@ -94,7 +102,7 @@ export function autopilotMonth(S) {
     }
   }
   for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'dlc' && y >= 1998.6 && (c.dslPorts || 0) < 48 && G.fin.cash > 500000) act('upgradeNode', { id: c.id, what: 'dsl', arg: 48 });
-  for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'fttn' && y >= 2013 && !c.vectoring) act('upgradeNode', { id: c.id, what: 'vectoring' });
+  for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'fttn' && y >= vectoringYear(G) && !c.vectoring) act('upgradeNode', { id: c.id, what: 'vectoring' });
   const hub = G.nodes.find(n => n.type === 'hub');
   if (y >= 1991.2 && !hub.meetMe) act('upgradeNode', { id: hub.id, what: 'meetMe' });
   if (y >= 1991.2 && !hub.transitTier) act('upgradeNode', { id: hub.id, what: 'transit', arg: { tier: 't1', units: 2 } });
@@ -112,6 +120,8 @@ export function autopilotMonth(S) {
       break;
     }
   }
+  // fiber phones die with the house power unless the ONT has a battery: fit them twice a year
+  if (y >= 2004 && G.fin.cash > 1.0e6 && Math.floor(y * 12) % 6 === 2 && G.buildings.some(b => b.fiber && !b.ontBatt && !b.constructing)) act('brush', { rect: { x0: 0, y0: 0, x1: S.map.W - 1, y1: S.map.H - 1 }, order: 'ontBattery' });
   // crews scale with network
   // wiring jobs queue by design (auto-wiring keeps a short backlog): count them gently
   const wireJobs = G.projects.filter(p => p.kind === 'wire').length;

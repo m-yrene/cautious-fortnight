@@ -30,6 +30,14 @@ export function createGod(ui) {
   yearIn.addEventListener('keydown', e => { if (e.key === 'Enter') jump(+yearIn.value); });
   const lineIn = h('input.god-num', { type: 'number', min: '1', max: '99', step: '1', 'aria-label': 'Line crews' });
   const repIn = h('input.god-num', { type: 'number', min: '0', max: '99', step: '1', 'aria-label': 'Repair crews' });
+  // a crew number the player has typed stays as typed until Set applies it (the refresh leaves it alone)
+  for (const f of [lineIn, repIn]) f.addEventListener('input', () => { f._edited = true; });
+  const setCrews = () => {
+    const args = { op: 'crews', line: Math.round(+lineIn.value || 1), repair: Math.round(+repIn.value || 0) };
+    lineIn._edited = repIn._edited = false;
+    act(args);
+  };
+  for (const f of [lineIn, repIn]) f.addEventListener('keydown', e => { if (e.key === 'Enter') setCrews(); });
   const instant = h('input', { type: 'checkbox', onchange: () => act({ op: 'opt', key: 'instant', value: instant.checked }) });
   const noDis = h('input', { type: 'checkbox', onchange: () => act({ op: 'opt', key: 'noDisasters', value: noDis.checked }) });
   const stats = h('div.god-stats.mono');
@@ -50,7 +58,7 @@ export function createGod(ui) {
           btn('Repair everything', () => act({ op: 'repair' })),
           btn('Wire all homes', () => act({ op: 'wireAll' }), 'Gives every reachable home a drop at once (no street cable drawn)')),
         h('div.god-row', h('label.god-lab', { text: 'Line crews' }), lineIn, h('label.god-lab', { text: 'Repair' }), repIn,
-          btn('Set', () => act({ op: 'crews', line: Math.round(+lineIn.value || 1), repair: Math.round(+repIn.value || 0) }))),
+          btn('Set', setCrews)),
         h('label.check.god-check', instant, h('span', { text: 'Instant build' }), h('span.muted', { text: ' (projects finish at once)' })),
         h('label.check.god-check', noDis, h('span', { text: 'No disasters' }))),
       sec('Trigger a disaster',
@@ -116,8 +124,8 @@ export function createGod(ui) {
   function update() {
     const g = G();
     if (!g) return;
-    if (document.activeElement !== lineIn) lineIn.value = g.crews.line;
-    if (document.activeElement !== repIn) repIn.value = g.crews.repair;
+    if (!lineIn._edited) lineIn.value = g.crews.line;
+    if (!repIn._edited) repIn.value = g.crews.repair;
     instant.checked = !!(g.godOpts && g.godOpts.instant);
     noDis.checked = !!(g.godOpts && g.godOpts.noDisasters);
     for (const b of eraBtns) b.classList.toggle('past', b._y <= g.time.year);
@@ -126,6 +134,7 @@ export function createGod(ui) {
     if (!G().god) { const r = sim.act('god', { op: 'enable', value: true }); if (r.ok) ui.toast('God mode on (testing). Ctrl+Shift+G toggles this panel.', 'warn', 4000); }
     const y = Math.floor(G().time.year) + 1;
     if (+yearIn.value <= G().time.year) yearIn.value = String(Math.min(2025, y));
+    lineIn._edited = repIn._edited = false;
     update();
     el.hidden = false;
   }

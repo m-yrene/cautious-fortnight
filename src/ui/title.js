@@ -19,8 +19,9 @@ export function createTitle(ui) {
   const tutorial = h('input', { type: 'checkbox', id: 'pl-tutorial', checked: opts.tutorial !== false, onchange: () => remember() });
   const god = h('input', { type: 'checkbox', id: 'pl-god', checked: !!opts.god, onchange: () => remember() });
   const startNew = () => ui.startNew(seed.value.trim() || randomSeed(), sandbox.checked ? 'sandbox' : 'normal', { god: god.checked, tutorial: tutorial.checked });
-  // New Game replaces the only save slot: ask first when there is a game to lose
-  const btnNew = h('button.btn.btn-primary.btn-big', { onclick: () => { if (saveInfo.ok) askReplace(); else startNew(); } }, 'New Game');
+  // New Game replaces the only save slot: ask first when there is a game to lose (also a save that
+  // failed to load just now: it is still in the slot, and the player may want to keep it)
+  const btnNew = h('button.btn.btn-primary.btn-big', { onclick: () => { if (saveInfo.ok || saveInfo.bad) askReplace(); else startNew(); } }, 'New Game');
   const askText = h('span');
   const btnReplace = h('button.btn.btn-danger.btn-small', { onclick: () => { askRow.hidden = true; startNew(); } }, 'Start new game');
   const askRow = h('div.title-ask', { role: 'alert' }, askText, h('div.btn-row', h('button.btn.btn-ghost.btn-small', { onclick: () => cancelAsk() }, 'Cancel'), btnReplace));
@@ -29,7 +30,7 @@ export function createTitle(ui) {
   noteEl.hidden = true;
   let saveInfo = { ok: false };
   function askReplace() {
-    askText.textContent = `This replaces your saved game${saveInfo.year ? ` (${saveInfo.year}${saveInfo.seed ? ', ' + saveInfo.seed : ''})` : ''}. Start a new game anyway?`;
+    askText.textContent = saveInfo.bad ? 'This replaces the saved game that could not be loaded (it is still stored in this browser). Start a new game anyway?' : `This replaces your saved game${saveInfo.year ? ` (${saveInfo.year}${saveInfo.seed ? ', ' + saveInfo.seed : ''})` : ''}. Start a new game anyway?`;
     askRow.hidden = false;
     setTimeout(() => btnReplace.focus({ preventScroll: true }), 20);
   }
@@ -75,7 +76,7 @@ export function createTitle(ui) {
   const el = h('div.title', h('div.title-bg'), card, help);
   el.hidden = true;
   ui.root.appendChild(el);
-  // bad: the save failed to load (damaged): stop offering it, and New Game need not ask
+  // bad: the save failed to load (damaged): stop offering it (New Game still asks before replacing it)
   function refresh(bad) {
     saveInfo = bad ? { ok: false, stale: true, bad: true } : peekSave();
     btnCont.disabled = !saveInfo.ok;

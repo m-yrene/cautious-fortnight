@@ -15,13 +15,18 @@ export class Inst {
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
     this.mesh.frustumCulled = false; this.mesh.castShadow = this.shadow; this.mesh.receiveShadow = this.shadow;
     this.mesh.renderOrder = this.renderOrder;
+    // growth keeps every per-instance attribute of the instances added so far: matrix, colour, aLit
     if (old) {
-      this.mesh.instanceMatrix.array.set(old.instanceMatrix.array.subarray(0, Math.min(old.instanceMatrix.array.length, cap * 16)));
+      const keep = Math.min(old.instanceMatrix.count, cap);
+      this.mesh.instanceMatrix.array.set(old.instanceMatrix.array.subarray(0, keep * 16));
+      this.mesh.instanceColor.array.set(old.instanceColor.array.subarray(0, keep * 3));
       this.group.remove(old); old.dispose();
     }
     this.group.add(this.mesh);
     if (this.winGeo) {
+      const oldLit = this.lit;
       this.lit = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1);
+      if (oldLit) this.lit.array.set(oldLit.array.subarray(0, Math.min(oldLit.array.length, cap)));
       this.winGeo.setAttribute('aLit', this.lit);
       this.win = new THREE.InstancedMesh(this.winGeo, this.winMat, cap);
       this.win.instanceMatrix = this.mesh.instanceMatrix;

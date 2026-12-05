@@ -11,6 +11,8 @@ export const groundSteps = (L) => Math.max(1, Math.ceil(L * 2));
 // per-point flag of the segment that ends at a point: aerial, aerial drop, underground (dashed), hidden
 // (in conduit under the sunken freeway lanes)
 export const F_AIR = 1, F_DROP = 0.9, F_UG = 0.5, F_HID = 0;
+// a flag read back from a Float32Array is not the double it was written as (0.9 → 0.89999998): compare with this
+export const isFlag = (v, f) => Math.abs(v - f) < 0.02;
 // poles.js line kinds → flag: K_CUDROP / K_FIDROP drops, K_CUUG / K_FIUG dashed underground
 const kFlag = (k) => k === 5 || k === 6 ? F_UG : k === 2 || k === 4 ? F_DROP : F_AIR;
 

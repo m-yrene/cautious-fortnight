@@ -62,6 +62,10 @@ export const DEMAND = {
   // share of households online via dial-up (any ISP)
   dialDesire: [[1984, 0.002], [1988, 0.01], [1991, 0.03], [1994, 0.08], [1996, 0.18], [1998, 0.38], [2000, 0.44], [2002, 0.36], [2005, 0.18], [2008, 0.06], [2012, 0.02], [2025, 0.003]],
   // share of households that want broadband (from any provider)
+  // with DSL R&D funded the first ports go in early (ACCESS.adsl.rdYear): a small early-adopter market
+  // that ramps up to meet bbDesire at bbLaunch. Without the R&D nobody wants broadband before bbLaunch.
+  bbLaunch: 1998.9,
+  bbDesireRd: [[1997.5, 0.0], [1998.9, 0.036]],
   bbDesire: [[1998, 0.0], [1999, 0.04], [2001, 0.12], [2003, 0.25], [2005, 0.4], [2008, 0.6], [2010, 0.68], [2015, 0.77], [2020, 0.86], [2025, 0.9]],
   // Mbps a broadband customer expects (plan speed) — satisfaction baseline
   bbExpect: [[1999, 0.5], [2002, 1.5], [2005, 3], [2008, 8], [2011, 18], [2014, 35], [2017, 75], [2020, 150], [2023, 300], [2025, 400]],
@@ -126,7 +130,7 @@ export const ACCESS = {
   adsl:   { label: 'ADSL', year: 1998.5, rdYear: 1997.5, curve: [[0, 8], [6, 8], [12, 3], [15, 1.5], [18, 0.768], [18.01, 0]] },
   adsl2:  { label: 'ADSL2+', year: 2004, curve: [[0, 24], [3, 20], [6, 12], [9, 6], [12, 3], [15, 1.5], [18, 0.768], [18.01, 0]] },
   vdsl:   { label: 'VDSL2 (FTTN)', year: 2006, curve: [[0, 100], [1, 75], [2, 45], [3, 25], [4, 15], [5, 9], [6, 8], [9, 6], [12, 3], [18.01, 0]] },
-  vdslv:  { label: 'VDSL2 Vectored', year: 2013, curve: [[0, 150], [1, 110], [2, 70], [3, 40], [4, 22], [5, 12], [6, 9], [9, 6], [12, 3], [18.01, 0]] },
+  vdslv:  { label: 'VDSL2 Vectored', year: 2013, rdYear: 2011, curve: [[0, 150], [1, 110], [2, 70], [3, 40], [4, 22], [5, 12], [6, 9], [9, 6], [12, 3], [18.01, 0]] },
 };
 export const PON = {
   bpon:  { label: 'BPON',   year: 2001, mbps: 622,   split: 32, oltPortCost: 9000, plan: 30 },

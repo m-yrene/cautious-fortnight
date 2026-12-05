@@ -134,6 +134,10 @@ export function createTools(ui) {
   canvas.addEventListener('pointerleave', () => { mouse.over = false; tipEl.hidden = true; if (!st.drag && !st.wd) { R('setPreview', null); st.key = null; st.wKey = null; } });
   canvas.addEventListener('pointerdown', e => {
     if (ui.blocked()) return;
+    // working on the map takes the keyboard back from whatever button was clicked last (so Enter and
+    // Backspace reach the Route Cable tool, and never re-press a toolbar or card button)
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && ae.blur && ui.layer.contains(ae)) ae.blur();
     mouse.down = { x: e.clientX, y: e.clientY, b: e.button, t: performance.now() };
     if (chooser.isOpen && e.button === 0) { chooser.close(); mouse.down = null; return; } // that click only closes the card
     if (e.button !== 0 || !tool) return;
@@ -200,15 +204,30 @@ export function createTools(ui) {
     if (t === 'place') {
       const hint = st.hint;
       if (hint && !inRect(hint.rect, p.x, p.y)) { ui.toast(`Place the cabinet inside the highlighted tract (${hint.tract}).`, 'warn'); return; }
-      const args = { ...(tool.args || {}), x: p.x, y: p.y };
+      // a cabinet placed for a tract is built FOR that tract (the same order the automatic option
+      // gives, with the player's site; fit: the sim refuses a site whose loops would not reach the
+      // tract's homes): the sim says before any money moves whether the spot works
+      const args = { ...(tool.args || {}), x: p.x, y: p.y, ...(hint ? { tract: hint.tract, fit: true } : {}) };
+      if (hint) {
+        const e = sim.estimate(tool.action, args);
+        if (!e.ok) { ui.toast(`Can't put the cabinet there: ${e.msg || 'that spot will not work'}. Nothing was built; pick another spot in tract ${hint.tract} (Esc cancels).`, 'bad', 6000); st.key = null; mouse.dirty = true; return; }
+      }
       const r = sim.act(tool.action, args);
-      ui.result(r, r.cost);
+      if (!hint || !r.ok) ui.result(r, r.cost);
       if (r.ok) {
         refreshMenu();
         if (hint && r.id != null) {
-          // the cabinet was placed for this tract: give it the tract if its loops reach
-          const e = sim.estimate('addTract', { id: r.id, tract: hint.tract });
-          if (e.ok) { const r2 = sim.act('addTract', { id: r.id, tract: hint.tract }); if (r2.ok) ui.toast(r2.msg, 'ok'); }
+          const cab = nodeById(r.id);
+          if (cab && (cab.tracts || []).includes(hint.tract)) {
+            // belt and braces: say so if its loops still will not all reach (the sim's own summary for
+            // this cabinet and tract; a cross-connect's reach is only known once its feeder is built)
+            let info = null;
+            try { info = cab.kind === 'sai' ? null : sim.tractInfo(hint.tract, r.id); } catch (e) { info = null; }
+            const cut = info && info.lots > 0 && info.unreachable >= info.lots, far = info && !cut && info.worstKft > info.reachKft;
+            if (cut) ui.toast(`${cab.name} is being built for tract ${hint.tract} (${money(r.cost)}), but no street connects it to the tract's homes: move it (Remove, then place it beside a street) or they stay unserved.`, 'warn', 9000);
+            else if (far) ui.toast(`${cab.name} is being built for tract ${hint.tract} (${money(r.cost)}), but its far homes are ${info.worstKft.toFixed(1)} kft away and its loops reach ${info.reachKft} kft: those lines will be noisy.`, 'warn', 9000);
+            else ui.toast(`${cab.name} will serve tract ${hint.tract} · ${money(r.cost)}`, 'ok', 5000);
+          } else ui.toast(`${cab ? cab.name : 'The cabinet'} is being built (${money(r.cost)}), but tract ${hint.tract} is NOT in its service area. Select it and click the tract with the Service Area tool to see why.`, 'warn', 9000);
           setTool('inspect');
         }
         if (r.id != null) ui.select({ type: 'node', id: r.id });
@@ -539,12 +558,14 @@ export function createTools(ui) {
       const key = p.x + ',' + p.y;
       if (st.key !== key) {
         st.key = key;
-        st.est = sim.estimate(tool.action, { ...(tool.args || {}), x: p.x, y: p.y });
+        st.est = sim.estimate(tool.action, { ...(tool.args || {}), x: p.x, y: p.y, ...(st.hint ? { tract: st.hint.tract, fit: true } : {}) });
         const inHint = !st.hint || inRect(st.hint.rect, p.x, p.y);
         R('setPreview', { point: { x: p.x, y: p.y, foot: tool.foot || (tool.id === 'co' ? 2 : 1) }, rect: st.hint ? st.hint.rect : st.est.rect || null, ok: !!st.est.ok && inHint, label: tool.label });
       }
       if (st.hint && !inRect(st.hint.rect, p.x, p.y)) showTip(tool.label, { ok: false, msg: `Place it inside the highlighted tract (${st.hint.tract})` });
-      else showTip(tool.label, st.est, st.hint ? `For tract ${st.hint.tract}` : '');
+      else if (st.hint && st.est && !st.est.ok) showTip(tool.label, { ok: false, msg: `Not here: ${st.est.msg || 'this spot will not work'}\nPick another spot in tract ${st.hint.tract}` });
+      else if (st.hint && st.est) showTip(`${tool.label} for tract ${st.hint.tract}`, { ok: true, cost: st.est.cost, msg: `${st.est.msg || ''}\nClick to build it for the tract` });
+      else showTip(tool.label, st.est);
     } else if (t === 'link') {
       if (!st.a) {
         R('setPreview', p.node ? { point: { x: p.node.x, y: p.node.y, foot: footOf(p.node) }, ok: p.node.type !== 'hub' } : null);

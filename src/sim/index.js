@@ -1,7 +1,7 @@
 // Party Line sim: createSim() → the Sim API described in docs/ARCHITECTURE.md.
 import {
   VERSION, START_YEAR, END_YEAR, DAY_SECONDS_1X, SIM_STEP_HOURS, SIM_MAX_STEPS_PER_UPDATE, BUILD_TIME_SCALE, RULE_DEFS, CREWS, CO_DEFAULT_RECT,
-  LINK_TIERS, gradeFor, curveAt, PRICES, START_WIRED,
+  LINK_TIERS, gradeFor, curveAt, PRICES, START_WIRED, MAP_W, MAP_H, BUILDING_KINDS,
 } from '../config.js';
 import { makeRng, hashSeed } from '../rng.js';
 import { generateMap } from './mapgen.js';
@@ -15,7 +15,7 @@ import { computePower, prewire, serviceTile, nodeAccess } from './plant.js';
 import { tractAt, ensureTracts } from './areas.js';
 import { tractInfo, legsOf } from './routing.js';
 import { workView, crewStep, syncCrewSlots, repairCapFor } from './work.js';
-import { autopilotMonth, autopilotAlerts } from './autopilot.js';
+import { autopilotMonth, autopilotAlerts, autopilotRules } from './autopilot.js';
 import * as V from './views.js';
 import { fmtMoney, inRect } from './util.js';
 
@@ -204,23 +204,57 @@ export function createSim() {
   const KEEP_G = new Set(['_lastYear', '_qComplaints', '_qMonths', '_monthInstall', '_monthCapex', '_monthConn', '_monthOther', '_monthFines',
     '_prestaged', '_broke', '_econ', '_dialOurs', '_rivalDialPeak', '_rivalMbPeak', '_rivalDialPeakNow', '_rivalMbPeakNow', '_lines', '_waiting', '_bb', '_complaints', '_outLines']);
   const KEEP_ZERO = new Set(['lot', 'id', 'x', 'y', 'lines', 'units']);
+  // what a building field missing from a save comes back as. A value equal to its default is left out of
+  // the save; a 0 whose default is not 0 (sat, shareB, shareV, copperCond) has to be written.
+  const BLD_DEFAULTS = { wired: false, lines: 0, waiting: 0, waitMo: 0, dial: 0, bb: 0, lost: 0, clec: 0, out: '', outUntil: 0, fiber: false, ug: false, ontBatt: false, usf: false, constructing: false, doneAt: 0, copperCond: 1, shareV: 1, shareB: 0.5, sat: 0.8, biz: false, upgraded: false };
   S.save = () => {
     const G = S.state;
     return JSON.stringify(G, function (k, v) {
       const bld = this && this.lot !== undefined && this.units !== undefined;
       if (k.startsWith('_') && k !== '_rev' && !(this === G && KEEP_G.has(k)) && !(bld && k === '_bbHost')) return undefined;
-      if (typeof v === 'number' && !Number.isInteger(v) && this !== G.time) return Math.round(v * 1e4) / 1e4;
-      if (bld && DERIVED.has(k)) return undefined;
-      if (v === false || v === '' || v === null) { if (bld) return undefined; }
-      if (v === 0 && bld && !KEEP_ZERO.has(k)) return undefined;
+      if (bld) {
+        if (DERIVED.has(k)) return undefined;
+        // per-building numbers (thousands of them) are kept to 4 decimals to fit localStorage; everything
+        // else (availability, money, the clock, plant condition…) is saved at full precision
+        if (typeof v === 'number' && !Number.isInteger(v)) v = Math.round(v * 1e4) / 1e4;
+        if (v === false || v === '' || v === null) return undefined;
+        if (v === 0 && !KEEP_ZERO.has(k) && !BLD_DEFAULTS[k]) return undefined;
+      }
       return v;
     });
   };
+  // Does a parsed save have the shape load() and the sim rely on? (checked before anything is replaced)
+  function validSave(G) {
+    const obj = o => !!o && typeof o === 'object' && !Array.isArray(o), num = Number.isFinite;
+    if (!obj(G) || G.version !== VERSION) return false;
+    if (typeof G.seed !== 'string' && typeof G.seed !== 'number') return false;
+    if (!obj(G.time) || !num(G.time.year) || (G.time.clock === 2 && !(num(G.time.day) && num(G.time.hour)))) return false;
+    for (const k of ['buildings', 'nodes', 'links', 'projects', 'events', 'alerts', 'disasters', 'powerOut', 'warnings']) if (!Array.isArray(G[k])) return false;
+    for (const k of ['settings', 'unlocked', 'crews', 'rules', 'fin', 'reg', 'comp', 'isp', 'rd', 'stats', 'flags']) if (!obj(G[k])) return false;
+    if (!obj(G.settings.autopause) || !Array.isArray(G.fin.history) || !Array.isArray(G.stats.years) || !num(G.fin.cash) || !num(G.nextId)) return false;
+    for (const k of ['crewSlots', 'usfBids', 'blockedLots']) if (G[k] != null && !Array.isArray(G[k])) return false;
+    for (const k of ['dist', 'fdist', 'grid', 'bond', 'godOpts']) if (G[k] != null && !obj(G[k])) return false;
+    for (const k of ['x0', 'y0', 'x1', 'y1']) if (!num(G.unlocked[k])) return false;
+    const W = MAP_W, H = MAP_H, at = o => Number.isInteger(o.x) && Number.isInteger(o.y) && o.x >= 0 && o.y >= 0 && o.x < W && o.y < H;
+    const ids = new Set();
+    for (const b of G.buildings) if (!obj(b) || !num(b.id) || !at(b) || !Number.isInteger(b.lot) || !num(b.units) || !BUILDING_KINDS[b.kind]) return false;
+    for (const n of G.nodes) { if (!obj(n) || !num(n.id) || !at(n) || typeof n.type !== 'string') return false; ids.add(n.id); }
+    for (const l of G.links) if (!obj(l) || !num(l.id) || !ids.has(l.a) || !ids.has(l.b) || !LINK_TIERS[l.tier] || !Array.isArray(l.path) || !l.path.length || !l.path.every(p => Array.isArray(p) && num(p[0]) && num(p[1]))) return false;
+    for (const p of G.projects) if (!obj(p)) return false;
+    return true;
+  }
+  // Loading is all-or-nothing: on any failure the running game (map, rng, state, indexes, derived caches,
+  // the clock) is put back exactly as it was, nothing is emitted, and false is returned.
   S.load = (json) => {
     if (!json) return false;
+    let G;
+    try { G = JSON.parse(json); } catch (e) { return false; }
+    if (!validSave(G)) return false;
+    const keep = { ...S }, keepAcc = acc, keepYearInt = lastYearInt, emit = S.emit, queued = [];
     try {
-      const G = JSON.parse(json);
-      if (!G || G.version !== VERSION) return false;
+      S.emit = (ev, data) => { queued.push([ev, data]); }; // held back until the load has succeeded
+      // every derived cache is rebuilt for the new game (none is reused, so the old ones stay intact)
+      for (const k of Object.keys(S)) if (k.startsWith('_')) delete S[k];
       S.map = generateMap(G.seed);
       S.rng = makeRng('sim:' + G.seed + ':' + G.time.year);
       S.state = G;
@@ -234,10 +268,9 @@ export function createSim() {
       }
       G.time.year = yearOf(G.time);
       G._rev = { buildings: 1, network: 1, layer: 1, plant: 1, work: 1 };
-      S._access = null; S._distTrees = null; S.power = null;
-      const defaults = { wired: false, lines: 0, waiting: 0, waitMo: 0, dial: 0, bb: 0, lost: 0, clec: 0, out: '', outUntil: 0, fiber: false, ug: false, ontBatt: false, usf: false, constructing: false, doneAt: 0, copperCond: 1, shareV: 1, shareB: 0.5, sat: 0.8, biz: false, upgraded: false };
+      S._access = null; S._distTrees = null; S.power = null; S.powerSpans = null; S.powerStats = null;
       for (const b of G.buildings) {
-        for (const k in defaults) if (b[k] === undefined) b[k] = defaults[k];
+        for (const k in BLD_DEFAULTS) if (b[k] === undefined) b[k] = BLD_DEFAULTS[k];
         const lot = S.map.lots[b.lot]; if (lot) lot.curKind = b.kind;
         b.cable = hash01(b.lot * 13 + 1);
       }
@@ -263,9 +296,17 @@ export function createSim() {
       syncCrewSlots(S);
       refreshOutages(S);
       G.time.paused = true;
-      S.emit('loaded');
-      return true;
-    } catch (e) { console.error(e); return false; }
+    } catch (e) {
+      console.error(e);
+      for (const k of Object.keys(S)) if (!(k in keep)) delete S[k];
+      Object.assign(S, keep);
+      acc = keepAcc; lastYearInt = keepYearInt;
+      return false;
+    }
+    S.emit = emit;
+    for (const [ev, data] of queued) S.emit(ev, data);
+    S.emit('loaded');
+    return true;
   };
 
   // ---------- time ----------
@@ -395,27 +436,40 @@ export function createSim() {
   // Steps the sim toward `year` for at most budgetMs of real time; call repeatedly until done.
   // autopilot: a scripted engineer builds the network on the way; otherwise time simply passes
   // (alerts get their default answer). Returns {done, year}.
+  // The autopilot plays once every month: G._ffMonth (the last month it played) carries over between
+  // calls, so a month whose first step ended one call still gets its turn at the start of the next.
+  // The autopilot's network rules apply only while a call is stepping: every call hands G.rules back as
+  // the player set them, so a jump (finished, cancelled, or saved half-way) never changes the player's rules.
   S.fastForward = (year, { autopilot = true, budgetMs = 40 } = {}) => {
     const G = S.state;
     const target = Math.min(year, END_YEAR - 0.02);
     const t0 = Date.now();
-    let lastM = G.time.day;
-    if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; if (autopilot) autopilotMonth(S); }
-    while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
-      if (autopilot) autopilotAlerts(S); else skipAlerts();
-      if (G.time.day !== lastM) { lastM = G.time.day; if (autopilot) autopilotMonth(S); }
-      step(SIM_STEP_HOURS);
+    const playerRules = autopilot ? { ...G.rules } : null;
+    try {
+      if (autopilot) autopilotRules(S);
+      if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; G._ffMonth = null; }
+      while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
+        if (autopilot) autopilotAlerts(S); else skipAlerts();
+        if (autopilot && G._ffMonth !== G.time.day) { G._ffMonth = G.time.day; autopilotMonth(S); }
+        step(SIM_STEP_HOURS);
+      }
+      const done = G.time.year >= target || G.over;
+      if (done) {
+        if (autopilot) autopilotAlerts(S); else skipAlerts();
+        endFastForward();
+        S.emit('fastforward', { year: G.time.year });
+      }
+      return { done, year: G.time.year };
+    } finally {
+      if (playerRules) { for (const k in G.rules) if (!(k in playerRules)) delete G.rules[k]; Object.assign(G.rules, playerRules); }
     }
-    const done = G.time.year >= target || G.over;
-    if (done) {
-      if (autopilot) autopilotAlerts(S); else skipAlerts();
-      G._ffStart = null; G._ffTarget = null; G.time.paused = true;
-      G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1;
-      S.emit('fastforward', { year: G.time.year });
-    }
-    return { done, year: G.time.year };
   };
-  S.cancelFastForward = () => { const G = S.state; G._ffStart = null; G._ffTarget = null; G.time.paused = true; G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1; };
+  function endFastForward() {
+    const G = S.state;
+    G._ffStart = null; G._ffTarget = null; G._ffMonth = null; G.time.paused = true;
+    G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1;
+  }
+  S.cancelFastForward = () => endFastForward();
   function skipAlerts() {
     const G = S.state;
     while (G.alerts.length) {

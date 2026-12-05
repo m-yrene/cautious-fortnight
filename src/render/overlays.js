@@ -1,7 +1,7 @@
 // Tool previews (rect / path / point ghost) and selection highlights (serving rect, route, box).
 import * as THREE from 'three';
 import { Ribbon } from './ribbon.js';
-import { rectOutline } from './network.js';
+import { rectOutline, areaOutline } from './network.js';
 import { poleModel } from './netmodels.js';
 import { lin } from './materials.js';
 import { createSpotCache } from './poles.js';
@@ -150,7 +150,7 @@ export function createOverlays(sim, U, terrain, group, getHeight) {
     if (sel.type === 'node') {
       const n = G.nodes.find(q => q.id === sel.id);
       if (!n) return;
-      if (n.rect) { const rb = new Ribbon(); rectOutline(rb, terrain, n.rect, 0.2, SEL, 0.13); setGeo(selRect, rb); selRect.visible = true; }
+      if (n.rect || (n.tracts && n.tracts.length)) { const rb = new Ribbon(); areaOutline(rb, terrain, sim.map, n, 0.2, SEL, 0.13); setGeo(selRect, rb); selRect.visible = rb.size > 0; }
       const f = n.type === 'co' || n.type === 'hub' ? 2 : 1;
       const h = getHeight('node', n) - terrain.tileBase(n.x, n.y, f);
       boxEdges.scale.set(f * 1.02, Math.max(0.3, h + 0.05), f * 1.02);

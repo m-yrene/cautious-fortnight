@@ -7,11 +7,12 @@ import {
 } from '../config.js';
 import { planWire, fiberPass, serviceTile, straightTiles, nodeAccess, tieIn } from './plant.js';
 import { clampRect, inRect, rectArea, fmtMoney, snapPath, clamp, rectIntersects } from './util.js';
-import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot } from './network.js';
+import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot, vectoringYear } from './network.js';
 import { creditLimitOf, bbPrice } from './economy.js';
 import { removeLink, refreshOutages, isPowered, godDisaster } from './events.js';
-import { registerSimRouting } from './routing.js';
+import { registerSimRouting, cabinetFit } from './routing.js';
 import { inArea } from './areas.js';
+import { ispRehome } from './isps.js';
 
 const ok = (cost, msg = '', extra = {}) => ({ ok: true, cost, msg, ...extra });
 const no = (msg, cost = 0) => ({ ok: false, cost, msg });
@@ -102,6 +103,12 @@ export function applyProject(S, p) {
       // then the crew wires any homes in the new area that have never had service
       const want = G.buildings.filter(b => !b.wired && !b.constructing && inArea(S, n, b.x, b.y));
       if (want.length) { assignServing(S); const r = ACTIONS.wire(S, { ids: want.map(b => b.id), quiet: true, after: [] }, false); if (r.ok) S.news(`${n.name}: crews are wiring ${r.homes} new homes in its area.`, 'build', n.x, n.y); }
+    } break;
+    // a fiber hub's crew has passed a tract's homes (routing.js addTract): the tract joins its area
+    case 'tractPass': if (n) {
+      if (!(n.tracts || []).includes(a.tract)) n.tracts = [...(n.tracts || []), a.tract];
+      if (!n.constructing) fiberPass(S, n);
+      S.news(`${n.name}: fiber now passes the added tract.`, 'build', n.x, n.y);
     } break;
     case 'batt': for (const id of a.ids) { const c = S.nodeById.get(id); if (c) c.batteryHrs = Math.max(c.batteryHrs || 0, a.hrs || 8); } break;
     case 'link': { const l = S.linkById.get(a.id); if (l) { l.constructing = false; l.progress = 1; } break; }
@@ -209,7 +216,8 @@ function connectNow(S, b) {
   b.lines += add; b.waiting = Math.max(0, want - b.lines); if (!b.waiting) b.waitMo = 0;
 }
 
-// Copper lines on each CO's switch ports and each cabinet (normally counted at month-end by monthly()).
+// Copper lines on each CO's switch ports and each cabinet (normally counted at month-end by monthly()),
+// plus the local ISPs' PRI channels on their office's ports (isps.js ispMonthly adds them at month-end).
 export function countPorts(S) {
   const G = S.state;
   for (const n of G.nodes) { if (n.type === 'co') { n._portLines = 0; n._newLines = 0; } if (n.type === 'cab') n._lineUse = 0; }
@@ -220,6 +228,7 @@ export function countPorts(S) {
     if (co) co._portLines += b.lines;
     if (n.type === 'cab') n._lineUse += b.lines;
   }
+  for (const n of G.nodes) if (n.type === 'isp' && n.lines > 0 && n.co != null) { const co = S.nodeById.get(n.co); if (co && co.type === 'co') co._portLines += n.lines; }
 }
 
 // Auto-routed cable path (A* over the map), cached so estimate() and act() price the same path cheaply.
@@ -284,6 +293,15 @@ function newLinkRecord(S, a, b, path, tier, units, ug) {
   const t = LINK_TIERS[tier];
   return { id: G.nextId++, a: a.id, b: b.id, path, tier, units, medium: t.medium, ug: !!ug, built: G.time.year, constructing: true, progress: 0, cond: 1, dmg: 0, lenKft: linkLenKft(path) };
 }
+// What it costs a fiber hub to take in `units` homes: the fiber pass per unit (cheaper with fiber R&D) plus
+// OLT ports on its CO sized for 60% take-up at 32 homes a port (at least `minPorts`). Used when a hub is
+// built (buildCabinet) and when a tract is added to one (routing.js addTract), so both charge the same.
+export function fiberPassCost(S, co, units, minPorts = 0) {
+  const pass = units * CONNECT_COST.fttpPassPerUnit * (S.state.rd.fiber ? 0.85 : 1);
+  const ports = Math.max(minPorts, Math.ceil(units * 0.6 / 32));
+  const tech = co && co.olt ? co.olt.tech : 'bpon';
+  return { pass, ports, tech, cost: pass + ports * PON[tech].oltPortCost };
+}
 function cabName(S, kind) {
   const n = S.state.nodes.filter(x => x.type === 'cab' && x.kind === kind).length + 1;
   return `${CABINETS[kind].short} ${n}`;
@@ -322,7 +340,7 @@ export const ACTIONS = {
     return ok(cost, `${name} under construction`, { id: co.id });
   },
 
-  buildCabinet(S, { kind, x, y, rect: wantRect, tract }, dry) {
+  buildCabinet(S, { kind, x, y, rect: wantRect, tract, fit }, dry) {
     const G = S.state, yr = G.time.year, def = CABINETS[kind];
     if (!def) return no('Unknown cabinet');
     const avail = kind === 'fdh' ? 2001 : def.year;
@@ -345,15 +363,15 @@ export const ACTIONS = {
     const [px, py] = nodeCenter(parent);
     const path = routeFor(S, [x, y], [Math.round(px), Math.round(py)]);
     const len = linkLenKft(path);
+    // fit: a cabinet the player sites by hand for a tract is refused where its loops would not reach
+    if (T && fit) { const why = cabinetFit(S, kind, x, y, tract, parent, len); if (why) return no(why); }
     const ug = G.rules.buildStyle === 'underground';
     let cost = def.cost + cableCost(S, len, medium, ug) + LINK_TIERS[tier].unitCost * nUnits;
     let extra = 0, oltPorts = 0;
     if (kind === 'fdh') {
       // fiber passes every home in the area; OLT ports at the CO
-      extra = units * CONNECT_COST.fttpPassPerUnit * (G.rd.fiber ? 0.85 : 1);
-      oltPorts = Math.max(1, Math.ceil(units * 0.6 / 32));
-      const pt = parent.olt ? parent.olt.tech : 'bpon';
-      extra += oltPorts * PON[pt].oltPortCost;
+      const fp = fiberPassCost(S, parent, units, 1);
+      extra = fp.cost; oltPorts = fp.ports;
     }
     if (kind === 'fttn') extra = 96 * curveAt(CONNECT_COST.vdslPort, yr);
     cost += extra;
@@ -549,6 +567,8 @@ export const ACTIONS = {
         const cr = { x0, y0, x1: Math.min(r.x1, x0 + size - 1), y1: Math.min(r.y1, y0 + size - 1) };
         if (!G.buildings.some(b => inRect(cr, b.x, b.y))) continue;
         if (G.nodes.some(n => n.type === 'cab' && n.kind === kind && inRect(cr, n.x, n.y))) continue;
+        // a same-kind cabinet whose area already contains the whole chunk covers it (its site may sit outside a sliver)
+        if (G.nodes.some(n => n.type === 'cab' && n.kind === kind && n.rect && n.rect.x0 <= cr.x0 && n.rect.y0 <= cr.y0 && n.rect.x1 >= cr.x1 && n.rect.y1 >= cr.y1)) continue;
         const site = findSite(S, cr);
         if (site) plan.push({ site, cr });
       }
@@ -583,12 +603,41 @@ export const ACTIONS = {
     if (n.type === 'co' && G.buildings.some(b => b.cnode === n.id && b.lines > 0)) return no('Move its customers to another serving area first');
     if (G.nodes.some(x => x.parent === n.id && x.type !== 'tower')) return no('Other sites hang off this one');
     if (dry) return ok(0, `Remove ${n.name}`);
-    if (n.link) removeLink(S, n.link);
+    // every cable that ends here goes with the site: its own uplink, and cell-site / ISP backhaul that
+    // terminated on it (removeLink cancels their jobs and clears the far end's backhaul)
+    const lost = [];
+    for (const k of G.links.slice()) {
+      if (k.a !== id && k.b !== id) continue;
+      const far = S.nodeById.get(k.a === id ? k.b : k.a);
+      if (far && far.backhaul === k.id) lost.push(far);
+      removeLink(S, k.id);
+    }
+    // wiring jobs that were waiting to start from this cabinet (plant.js networkTargets) are called off with
+    // it, and so is anything queued behind them: their cable would hang off a site that no longer exists
+    const gone = new Set(G.projects.filter(p => p.apply && p.apply.id === id).map(p => p.id));
     G.nodes = G.nodes.filter(x => x.id !== id);
     cancelProjectsFor(S, { nodeId: id });
+    let called = 0;
+    for (let g = 0; g < 50; g++) {
+      const dep = G.projects.filter(p => p.kind === 'wire' && p.after && p.after.some(a => gone.has(a)));
+      if (!dep.length) break;
+      for (const p of dep) gone.add(p.id);
+      G.projects = G.projects.filter(p => !dep.includes(p));
+      called += dep.length;
+    }
+    if (called) { G._rev.work = (G._rev.work || 0) + 1; S.news(`${called} wiring job${called > 1 ? 's' : ''} waiting on ${n.name} ${called > 1 ? 'were' : 'was'} called off.`, 'warn', n.x, n.y); }
     // a fiber hub hands its OLT ports back to the CO
     if (n.type === 'cab' && n.kind === 'fdh') { const co = S.nodeById.get(n.parent); if (co && co.olt) co.olt.ports = Math.max(0, co.olt.ports - (n.oltPorts ?? Math.max(1, Math.ceil(unitsInRect(S, n.rect) * 0.6 / 32)))); }
-    S.reindex(); assignServing(S); refreshOutages(S); G._rev.network++;
+    S.reindex(); assignServing(S);
+    if (n.type === 'co') ispRehome(S); // local ISPs on its ports move to whichever office serves their building now
+    // cell sites that lost their backhaul ask for it again
+    const liveCO = G.nodes.some(x => x.type === 'co' && isLive(x));
+    for (const t of lost) if (t.type === 'tower') {
+      t.short = 0; t.declined = false;
+      if (liveCO) S.alert({ kind: 'tower', title: `${t.name} Lost Its Backhaul`, text: `${n.name} is gone and so is the circuit that carried ${t.name}. The carrier still needs ${(t.needMbps || 0).toFixed(1)} Mbit/s of backhaul and will pay for it again.`,
+        choices: [{ key: 'tower_build', label: 'Build backhaul from the nearest CO' }, { key: 'ok', label: 'Decline' }], terms: ['Backhaul', 'T1'], focus: { x: t.x, y: t.y }, nodeId: t.id });
+    }
+    refreshOutages(S); G._rev.network++; G._rev.layer++;
     return ok(0, `${n.name} removed`);
   },
 
@@ -880,7 +929,7 @@ export function nodeUpgradeCost(S, n, what, arg) {
     }
     case 'vectoring':
       if (!(isCab && n.kind === 'fttn')) return no('FTTN only');
-      if (yr < ACCESS.vdslv.year && !(G.rd.vector && yr >= 2011)) return no('Vectoring arrives in 2013');
+      if (yr < vectoringYear(G)) return no(`Vectoring arrives in ${ACCESS.vdslv.year}`);
       if (n.vectoring) return no('Already vectored');
       return ok(28000, 'VDSL2 vectoring: cancel crosstalk for up to 150 Mbit/s', { dur: 0.03 });
     case 'olt': {

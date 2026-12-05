@@ -28,7 +28,8 @@ export function refreshOutages(S) {
       const l = S.linkById.get(n.link);
       if (!l) s = 'Disconnected';
       else if (l.dmg > 0) s = l.dmgCause || 'Cable cut';
-      else if (!l.constructing) s = statusOf(S.nodeById.get(n.parent), depth + 1);
+      else if (l.constructing) s = 'Disconnected'; // re-homing: the old feeder is gone, the new one is not in yet
+      else s = statusOf(S.nodeById.get(n.parent), depth + 1);
     }
     chainOut.set(n.id, s || '');
     return s || '';
@@ -294,6 +295,8 @@ function fire(S, w) {
   G.disasters.push({ kind: 'fire', x: f.x, y: f.y, r, until: G.time.year + 0.025, start: G.time.year });
   S.disaster({ kind: 'fire', title: 'Wildfire', text: `${w.text.split('.')[0]}. Fire burned through ${nl} aerial cable runs and ${nn} sites; ${nd} homes lost their drop wire. Underground plant came through.`, x: f.x, y: f.y, r, minor: nl + nn === 0 && nd < 10 });
   if (G.time.year > 2003) G._ugHint = true;
+  refreshOutages(S);
+  G._rev.network++; G._rev.layer++; // the renderer draws damaged cable and sites from the network revision
 }
 
 function hazardFocusFor(S, bit) {
@@ -323,6 +326,8 @@ function flood(S, w) {
   if (maxX > 0) powerCut(S, { x0: Math.floor(minX - 5), y0: Math.floor(minY - 5), x1: Math.ceil(maxX + 5), y1: Math.ceil(maxY + 5) }, 12 + rng() * 24, 'flood');
   G.disasters.push({ kind: 'flood', x: (minX + maxX) / 2, y: (minY + maxY) / 2, r: 6, until: G.time.year + 0.02, start: G.time.year });
   S.disaster({ kind: 'flood', title: 'Flooding', text: `${w.text.split('.')[0]}. Water found ${nl} underground cable runs and ${nn} cabinets in the flood zone.`, x: (minX + maxX) / 2, y: (minY + maxY) / 2, r: 8, minor: nl + nn === 0 });
+  refreshOutages(S);
+  G._rev.network++; G._rev.layer++;
 }
 
 function wind(S, w) {
@@ -335,6 +340,8 @@ function wind(S, w) {
   powerCut(S, { x0: Math.floor(cx - r), y0: Math.floor(cy - r), x1: Math.ceil(cx + r), y1: Math.ceil(cy + r) }, 6 + rng() * 18, 'wind');
   G.disasters.push({ kind: 'wind', x: cx, y: cy, r, until: G.time.year + 0.015, start: G.time.year });
   S.disaster({ kind: 'wind', title: 'Windstorm', text: `Gusts took down ${nl} aerial cable spans and ${nd} drop wires.`, x: cx, y: cy, r, minor: nl === 0 && nd < 15 });
+  refreshOutages(S);
+  G._rev.network++; G._rev.layer++;
 }
 
 function heat(S, text) {
@@ -367,7 +374,10 @@ export function expirePower(S) {
   G.disasters = G.disasters.filter(d => y < d.until);
   let changed = before !== G.powerOut.length;
   for (const n of G.nodes) if (n.powerFailUntil && y >= n.powerFailUntil) { n.powerFailUntil = 0; changed = true; }
-  for (const b of G.buildings) if (b.outUntil && y >= b.outUntil && b.out) { b.outUntil = 0; changed = true; }
+  for (const b of G.buildings) {
+    if (b.outUntil && y >= b.outUntil && b.out) { b.outUntil = 0; changed = true; }
+    if (b.dropDmgUntil && y >= b.dropDmgUntil) { b.dropDmgUntil = 0; changed = true; } // the drop is back up on time
+  }
   if (changed) refreshOutages(S);
 }
 
@@ -381,6 +391,7 @@ export function yearly(S) {
   for (let i = 0; i < need; i++) spawnTower(S);
   const gen = WIRELESS.gens.filter(g => y >= g[0]).pop()[1];
   for (const t of towers) {
+    if (t.gen !== gen) G._rev.network++; // the renderer's tower model follows the generation
     t.gen = gen;
     t.needMbps = curveAt(WIRELESS.towerBackhaulMbps, y) * (0.6 + 0.8 * ((t.id * 37) % 10) / 10);
     if (t.backhaul) {
