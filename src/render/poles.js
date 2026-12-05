@@ -587,56 +587,66 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     const pts = leg.pts, np = pts.length;
     if (np < 2) return false;
     const n = sim.nodeById ? sim.nodeById.get(leg.nodeId) : null;
-    const net = n && n.type === 'cab' && n.kind === 'fdh' ? FI : CU;
+    const fdh = !!(n && n.type === 'cab' && n.kind === 'fdh');
     const f = n ? (n.type === 'co' || n.type === 'hub' ? 2 : 1) : 1;
     const ncx = n ? n.x + f / 2 - 0.5 : NaN, ncy = n ? n.y + f / 2 - 0.5 : NaN;
     const isNc = (p) => p[0] === ncx && p[1] === ncy;
     // canonical order: service tile → node; a leg coming back from the node is built forward, then reversed
     const rev = isNc(pts[0]) && !isNc(pts[np - 1]);
-    const start = out.n, air = net.air;
-    // A dot is only shown on cable that is drawn. A piece of the leg with no drawn cable is crossed
-    // hidden (F_HID, as in the freeway conduit): a step between tiles that are not neighbours (the sim's
-    // [service tile, access tile] fallback when no street path exists), a tile that carries no street
-    // cable, a point off the street grid, and the lead out of a tile without cable.
+    const start = out.n;
+    // A dot is only shown on cable that is drawn, on the net that is drawn there: copper (G.dist) where
+    // both tiles of a step carry it, else fiber (G.fdist; always fiber into an FDH). A piece of the leg
+    // with no drawn cable is crossed hidden (F_HID, as in the freeway conduit): a step between tiles that
+    // are not neighbours (the sim's [service tile, access tile] fallback when no street path exists) or
+    // that share no cable, a point off the street grid, and a lead that is not drawn.
     const D = sim.state.dist || EMPTY_OBJ, F = sim.state.fdist || EMPTY_OBJ;
-    const cabled = (t) => D[t] !== undefined || F[t] !== undefined;
+    const has = (net, t) => (net === CU ? D[t] : F[t]) !== undefined;
+    const netAt = (t) => fdh || (D[t] === undefined && F[t] !== undefined) ? FI : CU;
+    const netFor = (a, b) => !fdh && has(CU, a) && has(CU, b) ? CU : has(FI, a) && has(FI, b) ? FI : null;
     const adjacent = (a, b) => Math.abs((a % W) - (b % W)) <= 1 && Math.abs(((a / W) | 0) - ((b / W) | 0)) <= 1;
-    // where the cable is on tile t (pole top, or the trench), reached by a segment with flag `fl`
-    const tilePt = (t, a, fl) => {
-      if (a && supportTile(t)) out.pt(sx[t], sy[t] + net.h, sz[t], fl ?? F_AIR);
+    // where net's cable is on tile t (pole top, or the trench), reached by a segment with flag `fl`
+    const tilePt = (net, t, fl) => {
+      if (net.air(t) && supportTile(t)) out.pt(sx[t], sy[t] + net.h, sz[t], fl ?? F_AIR);
       else { const x = sx[t] - SP.ox[t] * net.off, z = sz[t] - SP.oz[t] * net.off; out.pt(x, terrain.groundH(x, z) + GROUND_LIFT + net.off * 0.1, z, fl ?? F_UG); }
     };
-    let prev = -1, prevAir = false, lastT = -1, lastOK = false;
+    let prev = -1, prevAir = false, lastT = -1, net = CU;
     for (let q = 0; q < np; q++) {
       const p = pts[rev ? np - 1 - q : q];
       if (q === np - 1 && n && isNc(p) && prev >= 0) {
         const s0 = out.n;
         lead(out, prev, n, prevAir && supportTile(prev), net);
-        if (!lastOK) for (let k = s0; k < out.n; k++) out.a[k * 4 + 3] = F_HID;
+        // rebuildCable draws a copper lead into COs and copper cabinets, a fiber lead into COs, hubs, FDH and FTTN
+        const drawn = has(net, lastT) && (net === CU ? n.type === 'co' || (n.type === 'cab' && n.kind !== 'fdh')
+          : n.type === 'hub' || n.type === 'co' || (n.type === 'cab' && (n.kind === 'fdh' || n.kind === 'fttn')));
+        if (!drawn) for (let k = s0; k < out.n; k++) out.a[k * 4 + 3] = F_HID;
         break;
       }
       const t = isTileXY(p) ? p[1] * W + p[0] : -1;
       if (t < 0 || !(SP.street(t) || cross[t])) {
         const x = p[0] + 0.5, z = p[1] + 0.5; // off the street grid: nothing is drawn there
         out.pt(x, terrain.groundH(x, z) + GROUND_LIFT, z, F_HID);
-        prev = -1; lastT = -1; lastOK = false;
+        prev = -1; lastT = -1;
         continue;
       }
       SP.spot(t);
-      const a = air(t), ok = cabled(t);
       if (prev < 0) {
-        tilePt(t, a, lastT < 0 && q > 0 ? F_HID : undefined);
-        prev = t; prevAir = a; lastT = t; lastOK = ok;
+        net = netAt(t);
+        tilePt(net, t, lastT < 0 && q > 0 ? F_HID : undefined);
+        prev = t; prevAir = net.air(t); lastT = t;
         continue;
       }
       if (t === lastT) continue;
-      if (!ok || !lastOK || !adjacent(lastT, t)) {
+      const en = adjacent(lastT, t) ? netFor(lastT, t) : null;
+      if (!en) {
         // no drawn cable between the last tile and this one: hidden hop to this tile's cable
-        tilePt(t, a, F_HID);
-        prev = t; prevAir = a; lastT = t; lastOK = ok;
+        net = netAt(t);
+        tilePt(net, t, F_HID);
+        prev = t; prevAir = net.air(t); lastT = t;
         continue;
       }
+      if (en !== net) { net = en; tilePt(net, prev); prevAir = net.air(prev); } // onto the other cable on the same pole / in the same trench
       lastT = t;
+      const a = net.air(t);
       if (prevAir && a) {
         if (!supportTile(t)) continue; // pass-through (an overpass without a pole): the span runs on
         aerialSpan(out, prev, t, net);

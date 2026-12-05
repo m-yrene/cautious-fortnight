@@ -20,6 +20,14 @@ const DROP_SLOW = 2.5;         // a particle crosses a drop this many times slow
 const JOIN_GAP = 0.06;         // legs whose ends are further apart than this (sum of |dx|,|dy|,|dz|) are joined by a hidden hop
 const CO_HALF = 0.8;           // half the CO / hub building footprint (poles.js lead-ins end on this wall)
 
+// squared distance of the point at A[s..] from the segment that starts at (lx, ly, lz) and runs (nx, ny, nz)
+function chordDev2(A, s, lx, ly, lz, nx, ny, nz, nn) {
+  const cx = A[s] - lx, cy = A[s + 1] - ly, cz = A[s + 2] - lz;
+  let u = nn > 0 ? (cx * nx + cy * ny + cz * nz) / nn : 0; u = u < 0 ? 0 : u > 1 ? 1 : u;
+  const ex = cx - nx * u, ey = cy - ny * u, ez = cz - nz * u;
+  return ex * ex + ey * ey + ez * ez;
+}
+
 export function createParticles(sim, terrain, group, maxCap = 3200, wires = null) {
   const cloud = new PointCloud(maxCap, { minPx: 3, maxPx: 22, renderOrder: 6 });
   group.add(cloud.obj);
@@ -111,18 +119,18 @@ export function createParticles(sim, terrain, group, maxCap = 3200, wires = null
     const F = (k) => rev ? A[Math.min(m0 - 1, m0 - k) * 4 + 3] : A[k * 4 + 3];
     let s = P(0);
     pool[o] = A[s]; pool[o + 1] = A[s + 1]; pool[o + 2] = A[s + 2]; pool[o + 3] = 0; pool[o + 4] = F(0);
-    let m = 1, cum = 0, lx = A[s], ly = A[s + 1], lz = A[s + 2];
+    let m = 1, cum = 0, lx = A[s], ly = A[s + 1], lz = A[s + 2], lk = 0;
     for (let k = 1; k < m0; k++) {
       s = P(k);
       const x = A[s], y = A[s + 1], z = A[s + 2], fl = F(k);
       if (k < m0 - 1 && fl === F(k + 1)) {
+        // drop k when it lies on the chord from the last kept point to k + 1 — and so does the point half
+        // way back (k alone is always near the chord's end: a sagging span would flatten into a straight line)
         const t = P(k + 1), nx = A[t] - lx, ny = A[t + 1] - ly, nz = A[t + 2] - lz;
-        const cx = x - lx, cy = y - ly, cz = z - lz;
-        const nn = nx * nx + ny * ny + nz * nz;
-        let u = nn > 0 ? (cx * nx + cy * ny + cz * nz) / nn : 0; u = u < 0 ? 0 : u > 1 ? 1 : u;
-        const ex = cx - nx * u, ey = cy - ny * u, ez = cz - nz * u;
-        if (ex * ex + ey * ey + ez * ez < TOL2) continue;
+        const nn = nx * nx + ny * ny + nz * nz, mid = (lk + k + 1) >> 1;
+        if (chordDev2(A, s, lx, ly, lz, nx, ny, nz, nn) < TOL2 && (mid === k || mid <= lk || chordDev2(A, P(mid), lx, ly, lz, nx, ny, nz, nn) < TOL2)) continue;
       }
+      lk = k;
       // particles slow down along a drop (the last few metres to the house stay readable)
       // (flags come back from a Float32Array: 0.9 reads as 0.89999998, so never compare with ===)
       const slow = isFlag(fl, F_DROP);
