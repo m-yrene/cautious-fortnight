@@ -86,7 +86,7 @@ G = {
   isp: { enabled, priceMult }, ads: 0, rd: {...}, usf: [...],
   stats: { attempts, failures, dataBits, ... },
   events: [{y, text, kind}],                // news log (newest last)
-  alerts: [Alert],                          // pending decisions (UI shows alerts[0] as a modal)
+  alerts: [Alert],                          // pending decisions (UI shows the first modal alert; small 'auto'/'tower' cards wait behind it)
   disasters: [{kind, x, y, r, until, ...}], // active disasters for visuals
   powerOut: [{x0,y0,x1,y1, until, kind}],   // grid power outages (rects)
   _rev: { buildings, network, layer }       // bump counters → renderer rebuilds what changed
@@ -166,7 +166,7 @@ sim.routeOf(buildingId) → [[x,y],...]           // building → serving node �
 | action | args |
 |---|---|
 | `buildCO` | `{x, y}` |
-| `buildCabinet` | `{kind, x, y}` (auto serving rect + auto feeder route to nearest valid parent) |
+| `buildCabinet` | `{kind, x, y, rect?, tract?, fit?}` (auto serving rect + auto feeder route to nearest valid parent; with `tract` the area is the tract, and `fit` refuses a site whose loops would not reach it) |
 | `setRect` | `{id, rect}` |
 | `buildLink` | `{a, b, path?, tier?}` (path omitted ⇒ auto route along streets) |
 | `upgradeLink` | `{id, tier, units}` |
@@ -366,6 +366,12 @@ wins (`assignServing`), so a cabinet set beside noisy homes picks them up.
   (cross-connect if the CO's loop power reaches through it, else DLC; FTTN from 2006); its area is the tract
   (`buildCabinet {…, tract}` sizes, prices and sets the area from the tract, so the estimate is the charge).
 - `act('removeTract', {id, tract})`.
+- On a fiber hub, `addTract` charges the fiber pass and OLT ports for the homes it adds (returns `{units, oltPorts}`),
+  queues a `tractPass` job that adds the tract and lays the fiber when done, and limits the hub's whole area to its
+  `maxRect` span (a refusal carries a `fiberHub` option). `removeTract` hands the tract's ports back (`node.tractPorts`).
+- `sim.load(json)` is atomic: it validates first and, on any failure, returns false with the running game untouched.
+- `sim.fastForward` plays the autopilot once per month across calls and applies the autopilot's rules only while it
+  steps (`autopilotRules`), so `G.rules` is always the player's between calls.
 
 **Flows ride the cables (N11/B15)**: `sim.sampleFlows(n)` items keep `path` (the flattened legs) and add
 `legs: [{kind: 'drop'|'dist'|'link', pts: [[x,y]…], ug, nodeId, linkId?}]` from the building outward: the drop
