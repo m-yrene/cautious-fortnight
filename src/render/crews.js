@@ -821,6 +821,9 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     }
     return best;
   }
+  // is a world point on a street tile (or within a hair of one: a glide may graze a tile corner)?
+  const stTile = (x, z) => { const tx = Math.floor(x), tz = Math.floor(z); return drv(tx, tz) && !bad[tz * W + tx]; };
+  const onStreet = (x, z) => stTile(x, z) || stTile(x + 0.08, z) || stTile(x - 0.08, z) || stTile(x, z + 0.08) || stTile(x, z - 0.08);
   // can the truck drive straight from where it is to (x1, z1) without leaving the street? Both ends and
   // every step between them on a street tile (a truck never crosses a lot: it fades out and in instead)
   function straightOK(x0, z0, x1, z1) {
@@ -1065,7 +1068,9 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
         if (v.yard !== yard || v.space < 0) takeSpace(v, yard);
         const sp = v.space >= 0 ? yard.slots[v.space] : null;
         const gx = sp ? sp.x : c.x, gz = sp ? sp.z : c.z, gh = sp ? sp.h : c.heading || 0;
-        if (v.mode !== 'glide' && !v.pend && (Math.abs(v.x - gx) > 0.01 || Math.abs(v.z - gz) > 0.01)) {
+        // (a glide under way is re-checked when the space it was heading for changed)
+        const moved = Math.abs(v.gx - gx) > 0.01 || Math.abs(v.gz - gz) > 0.01;
+        if ((v.mode !== 'glide' || moved) && !v.pend && (Math.abs(v.x - gx) > 0.01 || Math.abs(v.z - gz) > 0.01)) {
           if (sp && v.placed && Math.hypot(v.x - (Math.floor(c.x) + 0.5), v.z - (Math.floor(c.z) + 0.5)) < 1.2) privateTrack(v, sp.path);
           else goTo(v, gx, gz, gh, GLIDE_MAX);
         }
@@ -1100,11 +1105,15 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
           if (dd < 0.004) { v.x = v.gx; v.z = v.gz; v.mode = 'rest'; }
           else if (canGo && rdt > 0) {
             const step = Math.min(dd, vCrawl * rdt * Math.min(1, 0.25 + dd * 2));
-            v.x += dx / dd * step; v.z += dz / dd * step; v.moving = true;
-            const dh = Math.atan2(dz, dx);
-            const back = dd < 1.7 && Math.abs(wrap(dh - v.h)) > 2.0; // short shuffle backwards: keep facing
-            if (!back && dd > 0.06) v.h = turnToward(v.h, dh, rdt * 7);
-            else v.h = turnToward(v.h, v.gh, rdt * 3);
+            const nx = v.x + dx / dd * step, nz = v.z + dz / dd * step;
+            if (!onStreet(nx, nz)) { jump(v, v.gx, v.gz, v.gh); v.mode = 'rest'; } // never across a lot: fade instead
+            else {
+              v.x = nx; v.z = nz; v.moving = true;
+              const dh = Math.atan2(dz, dx);
+              const back = dd < 1.7 && Math.abs(wrap(dh - v.h)) > 2.0; // short shuffle backwards: keep facing
+              if (!back && dd > 0.06) v.h = turnToward(v.h, dh, rdt * 7);
+              else v.h = turnToward(v.h, v.gh, rdt * 3);
+            }
           }
         }
         if (v.mode === 'rest' && v.haveGoal && !v.moving) v.h = turnToward(v.h, v.gh, adt * 3.5);
