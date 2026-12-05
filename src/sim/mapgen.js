@@ -5,6 +5,52 @@
 import { makeRng, makeNoise } from '../rng.js';
 import { MAP_W, MAP_H, TERRAIN, ROAD, HAZARD, ZONE, CHANNEL } from '../config.js';
 
+// The street graph our cable runs on (same rules as plant.js streetNeighbors): local and arterial tiles,
+// 4-connected, diagonal steps where neither orthogonal tile is street, and freeway tiles only where an
+// arterial crosses on an overpass. Marks lots whose service tile (plant.js serviceTile) is not on the
+// largest street component as cut, and frees their tiles.
+function cutOffLots(M, lots, lotAt) {
+  const { W, H, road, idx, inb } = M;
+  const isStreet = (x, y) => inb(x, y) && (road[idx(x, y)] === ROAD.LOCAL || road[idx(x, y)] === ROAD.ARTERIAL);
+  const isArt = (x, y) => inb(x, y) && road[idx(x, y)] === ROAD.ARTERIAL;
+  const isCrossing = (x, y) => inb(x, y) && road[idx(x, y)] === ROAD.FREEWAY && (isArt(x, y - 1) || isArt(x, y - 2)) && (isArt(x, y + 1) || isArt(x, y + 2));
+  const comp = new Int32Array(W * H).fill(-1), sizes = [];
+  const D8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  for (let s = 0; s < W * H; s++) {
+    const sx = s % W, sy = (s / W) | 0;
+    if (comp[s] >= 0 || !(isStreet(sx, sy) || isCrossing(sx, sy))) continue;
+    const c = sizes.length, q = [s];
+    comp[s] = c;
+    for (let h = 0; h < q.length; h++) {
+      const x = q[h] % W, y = (q[h] / W) | 0;
+      for (const [dx, dy] of D8) {
+        const nx = x + dx, ny = y + dy;
+        if (!(isStreet(nx, ny) || isCrossing(nx, ny))) continue;
+        if (dx && dy && (isCrossing(nx, ny) || isStreet(x + dx, y) || isStreet(x, y + dy))) continue;
+        const k = idx(nx, ny);
+        if (comp[k] < 0) { comp[k] = c; q.push(k); }
+      }
+    }
+    sizes.push(q.length);
+  }
+  let main = 0;
+  for (let c = 1; c < sizes.length; c++) if (sizes[c] > sizes[main]) main = c;
+  for (const lot of lots) {
+    const f = lot.w, cands = [];
+    for (let k = 0; k < f; k++) cands.push([lot.x + k, lot.y - 1, 0], [lot.x + f, lot.y + k, 1], [lot.x + k, lot.y + f, 2], [lot.x - 1, lot.y + k, 3]);
+    let best = null, bs = -1;
+    for (const [x, y, d] of cands) {
+      if (!isStreet(x, y)) continue;
+      const sc = (d === (lot.face & 3) ? 10 : 0) + (road[idx(x, y)] === ROAD.LOCAL ? 2 : 1);
+      if (sc > bs) { bs = sc; best = [x, y]; }
+    }
+    if (!best) for (const [x, y] of [[lot.x - 1, lot.y - 1], [lot.x + f, lot.y - 1], [lot.x - 1, lot.y + f], [lot.x + f, lot.y + f]]) if (isStreet(x, y)) { best = [x, y]; break; }
+    if (best && comp[idx(best[0], best[1])] === main) continue;
+    lot.cut = true;
+    for (let dy = 0; dy < lot.h; dy++) for (let dx = 0; dx < lot.w; dx++) lotAt[idx(lot.x + dx, lot.y + dy)] = -1;
+  }
+}
+
 export function generateMap(seed) {
   const W = MAP_W, H = MAP_H, N = W * H;
   const rng = makeRng('map:' + seed);
@@ -298,6 +344,10 @@ export function generateMap(seed) {
       for (const [cx, cy] of [[x + dx, y], [x, y + dy]]) if (lotAt[idx(cx, cy)] < 0) clear[idx(cx, cy)] = 1;
     }
   }
+
+  // Lots whose drop would hang off a street stub the freeway or the wash cuts off from the street network
+  // could never be wired: leave them undeveloped (kept in `lots` with cut:true so lot indices stay stable).
+  cutOffLots({ W, H, road, idx, inb }, lots, lotAt);
 
   // ---- Fire hazard: hills + wildland-urban interface ----
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {

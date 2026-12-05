@@ -158,7 +158,23 @@ function jobEnd(S, p) {
 // short trunk upgrades happen at the near end; new cable and long re-cabling move along the route
 const linkMoving = p => p.apply.t !== 'upLink' || p.dur > 0.035 * BUILD_TIME_SCALE;
 
-const damagePriority = o => o.type === 'co' ? 100 : o.type === 'hub' ? 90 : o.a ? 50 : 30;
+// Repair order: offices first, then whatever knocks out the most customers (a fiber hub serving
+// hundreds of homes before a cable run nobody hangs off). `cust` = customers behind each node/link.
+const damagePriority = (o, cust) => o.type === 'co' ? 1e6 : o.type === 'hub' ? 9e5 : (cust.get(o.id) || 0) + (o.a ? 5 : 3) + (o.type === 'tower' ? 50 : 0);
+function customersBehind(S) {
+  const G = S.state, m = new Map();
+  for (const b of G.buildings) {
+    const v = Math.max(b.lines || 0, b.bb || 0);
+    if (!v || !b.node) continue;
+    let n = S.nodeById.get(b.node);
+    for (let g = 0; n && g < 12; g++) {
+      m.set(n.id, (m.get(n.id) || 0) + v);
+      if (n.link != null) m.set(n.link, (m.get(n.link) || 0) + v); // its uplink
+      n = n.parent != null ? S.nodeById.get(n.parent) : null;
+    }
+  }
+  return m;
+}
 function damageSite(S, o) {
   if (o.path) { const q = pointAt(o.path, 0.5); return [Math.round(q.x), Math.round(q.y)]; }
   return nodeAccess(S, o);
@@ -228,9 +244,19 @@ function release(c) {
   c.projectId = null; c.targetId = null; c.targetType = null; c.end = null;
   c.state = 'free';
 }
+// Repair crews are based at different offices (round robin over the live COs), so the nearest one is
+// never far from a failure; line crews go back to the nearest yard.
+function repairYard(S, c) {
+  const G = S.state;
+  const cos = G.nodes.filter(n => n.type === 'co' && isLive(n));
+  if (!cos.length) return null;
+  const rs = (G.crewSlots || []).filter(s => s.kind === 'repair').sort((a, b) => a.slot - b.slot);
+  const k = Math.max(0, rs.indexOf(c));
+  return nodeAccess(S, cos[k % cos.length]);
+}
 function goHome(S, c) {
   const from = posOf(c);
-  const d = depotFor(S, from);
+  const d = (c.kind === 'repair' && repairYard(S, c)) || depotFor(S, from);
   if (Math.abs(d[0] - from[0]) + Math.abs(d[1] - from[1]) < 0.05) { c.x = d[0]; c.y = d[1]; c.state = 'idle'; c.dest = { x: d[0], y: d[1], label: 'Yard' }; return; }
   if (c.state === 'return' && c.dest && c.dest.x === d[0] && c.dest.y === d[1]) return;
   c.state = 'free';
@@ -285,12 +311,13 @@ export function crewStep(S, dy) {
       const count = new Map();
       for (const c of slots) if (c.kind === 'repair' && c.targetId != null) count.set(c.targetId, (count.get(c.targetId) || 0) + 1);
       const sites = new Map(items.map(o => [o, damageSite(S, o)]));
+      const cust = customersBehind(S);
       for (const c of freeR) {
         const q = posOf(c);
         let best = null, bk = Infinity;
         for (const o of items) {
           const s = sites.get(o);
-          const k = (count.get(o.id) || 0) * 1e6 - damagePriority(o) * 1e3 + Math.abs(q[0] - s[0]) + Math.abs(q[1] - s[1]);
+          const k = (count.get(o.id) || 0) * 1e12 - damagePriority(o, cust) * 1e3 + Math.abs(q[0] - s[0]) + Math.abs(q[1] - s[1]);
           if (k < bk) { bk = k; best = o; }
         }
         count.set(best.id, (count.get(best.id) || 0) + 1);
@@ -302,6 +329,11 @@ export function crewStep(S, dy) {
   }
   // 4) nothing to do: back to the nearest CO yard
   for (const c of slots) if (c.state === 'free') { goHome(S, c); changed = true; }
+  // parked repair crews move to their own yard (a new office joins the round robin)
+  for (const c of slots) if (c.kind === 'repair' && c.state === 'idle' && c.targetId == null) {
+    const d = repairYard(S, c);
+    if (d && (Math.abs(d[0] - c.x) + Math.abs(d[1] - c.y)) >= 0.05) { goHome(S, c); changed = true; }
+  }
   // 5) trucks on the road
   const per = drivePerYear() * speed * dy;
   for (const c of slots) {

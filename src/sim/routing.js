@@ -311,7 +311,7 @@ export function tractInfo(S, tid, n) {
   const units = bs.reduce((a, b) => a + b.units, 0);
   const info = { id: tid, rect: { x0: t.x0, y0: t.y0, x1: t.x1, y1: t.y1 }, homes: bs.length, units, worstKft: 0, reachKft: 0, lots: 0 };
   if (!n) return info;
-  const far = bs.length ? bs : M.lots.filter(l => tractIdAt(M, l.x, l.y) === tid).map(l => ({ x: l.x, y: l.y, foot: l.w, face: l.face }));
+  const far = bs.length ? bs : M.lots.filter(l => !l.cut && tractIdAt(M, l.x, l.y) === tid).map(l => ({ x: l.x, y: l.y, foot: l.w, face: l.face }));
   info.lots = far.length;
   const a = nodeAccess(S, n), f = streetField(S, a[1] * M.W + a[0]);
   let worst = 0, unreach = 0;
@@ -341,7 +341,7 @@ function tractSite(S, t) {
   for (let y = t.y0; y <= t.y1; y++) for (let x = t.x0; x <= t.x1; x++) {
     if (!inRect(G.unlocked, x, y)) continue;
     const i = M.idx(x, y);
-    if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] === ROAD.FREEWAY || M.terrain[i] === 2) continue;
+    if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] === ROAD.FREEWAY || M.terrain[i] === 2 || (M.clear && M.clear[i])) continue;
     const street = isStreetT(M, i), beside = [[0, -1], [1, 0], [0, 1], [-1, 0]].some(([dx, dy]) => isGraphXY(M, x + dx, y + dy));
     if (!street && !beside) continue;
     const d = Math.abs(x - t.cx) + Math.abs(y - t.cy) + (street ? 6 : 0) + (M.lotAt && M.lotAt[i] >= 0 ? 4 : 0);
@@ -364,7 +364,7 @@ function cabinetPlan(S, t, info) {
     for (const b of S.state.buildings) if (tractIdAt(M, b.x, b.y) === t.id) { const st = stOf(S, b); if (st) { const u = sf[st[1] * M.W + st[0]]; if (u < U16) local = Math.max(local, u / 10 * TILE_KFT); } }
     if (feeder + local + LOOP.dropKft <= POWER_TIERS[tier].reachKft + CABINETS.sai.reachBonus * tier) kind = 'sai';
   }
-  const est = A.buildCabinet(S, { kind, x: site[0], y: site[1] }, true);
+  const est = A.buildCabinet(S, { kind, x: site[0], y: site[1], tract: t.id }, true);
   return { ...est, kind, site };
 }
 
@@ -386,12 +386,9 @@ function addTract(S, args, dry) {
     const cp = cabinetPlan(S, t, info);
     if (!cp.ok) return { ...cp, tract: info };
     if (dry) return { ok: true, cost: cp.cost, msg: `${CABINETS[cp.kind].label} at ${cp.site[0]}, ${cp.site[1]} to serve this tract (${info.homes} buildings, ${info.units} units)`, tract: info, site: cp.site, kind: cp.kind };
-    const r = A.buildCabinet(S, { kind: cp.kind, x: cp.site[0], y: cp.site[1] }, false);
+    const r = A.buildCabinet(S, { kind: cp.kind, x: cp.site[0], y: cp.site[1], tract: tid }, false);
     if (!r.ok) return { ...r, tract: info };
     const cab = S.nodeById.get(r.id);
-    const U = G.unlocked;
-    cab.rect = { x0: Math.max(t.x0, U.x0), y0: Math.max(t.y0, U.y0), x1: Math.min(t.x1, U.x1), y1: Math.min(t.y1, U.y1) };
-    cab.tracts = [tid];
     assignServing(S); G._rev.network++; G._rev.layer++;
     return { ok: true, cost: r.cost, msg: `${cab.name} will serve the tract`, id: cab.id, tract: info };
   }
@@ -401,20 +398,25 @@ function addTract(S, args, dry) {
   if (!fits) {
     const options = [];
     const host = n.type === 'co' ? n : n.kind === 'sai' ? coOf(S, n) : null;
-    if (host) {
-      const cur = host.powerTier || 0;
-      if (cur + 1 < POWER_TIERS.length && G.time.year >= (POWER_TIERS[cur + 1].year || 0)) {
-        const nt = cur + 1, bonus = n.kind === 'sai' ? CABINETS.sai.reachBonus : 0;
-        const gain = POWER_TIERS[nt].reachKft - POWER_TIERS[cur].reachKft + bonus;
+    if (host && info.unreachable < info.lots) {
+      // offer loop power only when a tier this year's catalogue has actually reaches the far homes:
+      // the next tier (one upgrade), or a later one (say how many steps and what they cost in all)
+      const cur = host.powerTier || 0, bonus = n.kind === 'sai' ? CABINETS.sai.reachBonus : 0;
+      const reachAt = t => POWER_TIERS[t].reachKft + bonus * t + (info.coiled ? COIL_EXTRA_KFT : 0);
+      let need = -1, total = 0;
+      for (let t = cur + 1; t < POWER_TIERS.length && G.time.year >= (POWER_TIERS[t].year || 0); t++) { total += POWER_TIERS[t].cost; if (info.worstKft <= reachAt(t)) { need = t; break; } }
+      if (need > 0) {
+        const nt = cur + 1, steps = need - cur;
         const e = S.estimate('upgradeNode', { id: host.id, what: 'power' });
-        const covers = info.worstKft <= info.reachKft + gain;
-        options.push({ kind: 'power', label: `Upgrade ${host.name} loop power to tier ${nt} (+${gain} kft)${covers ? '' : ' — not enough on its own'}`, action: 'upgradeNode', args: { id: host.id, what: 'power' }, cost: e.cost || POWER_TIERS[nt].cost, covers, enabled: !!e.ok, why: e.ok ? '' : e.msg });
+        const label = steps === 1 ? `Upgrade ${host.name} loop power: reach ${reachAt(nt)} kft covers the ${info.worstKft.toFixed(1)} kft loops`
+          : `Upgrade ${host.name} loop power to ${reachAt(nt)} kft — still short by ${(info.worstKft - reachAt(nt)).toFixed(1)} kft; ${steps} upgrades (${fmtMoney(total)} in all) reach ${reachAt(need)} kft`;
+        options.push({ kind: 'power', label, action: 'upgradeNode', args: { id: host.id, what: 'power' }, cost: e.cost || POWER_TIERS[nt].cost, covers: steps === 1, steps, totalCost: total, enabled: !!e.ok, why: e.ok ? '' : e.msg });
       }
     }
     const coilHost = n.type === 'co' ? n : n.kind === 'sai' ? n : null;
     if (G.rules.allowCoils === 'yes' && coilHost && !coilHost.coils && info.unreachable < info.lots && info.worstKft <= reachFor(S, n, false) + COIL_EXTRA_KFT) {
       const e = S.estimate('upgradeNode', { id: coilHost.id, what: 'coils', arg: true });
-      options.push({ kind: 'coils', label: `Load-coil the long loops (+${COIL_EXTRA_KFT} kft). Coils block DSL later`, action: 'upgradeNode', args: { id: coilHost.id, what: 'coils', arg: true }, cost: e.cost || 0, enabled: !!e.ok, why: e.ok ? '' : e.msg });
+      options.push({ kind: 'coils', label: `Load-coil the long loops: reach ${reachFor(S, n, false) + COIL_EXTRA_KFT} kft covers the ${info.worstKft.toFixed(1)} kft loops. Coils block DSL later`, covers: true, action: 'upgradeNode', args: { id: coilHost.id, what: 'coils', arg: true }, cost: e.cost || 0, enabled: !!e.ok, why: e.ok ? '' : e.msg });
     }
     const cp = cabinetPlan(S, t, info);
     options.push({ kind: 'cabinet', label: 'Needs a cabinet: place one automatically', action: 'addTract', args: { id: n.id, tract: tid, via: 'cabinet' }, cost: cp.cost || 0, enabled: !!cp.ok, why: cp.ok ? '' : cp.msg, cabinet: cp.kind, site: cp.site || null });

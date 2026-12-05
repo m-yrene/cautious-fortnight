@@ -59,7 +59,7 @@ export function growth(S, initial = false) {
   let budget = initial ? 1e9 : 260; // max new buildings per month (keeps frames smooth)
   for (const lot of M.lots) {
     if (budget <= 0) break;
-    if (S.builtLots.has(lot.i) || blocked.has(lot.i)) continue;
+    if (lot.cut || S.builtLots.has(lot.i) || blocked.has(lot.i)) continue;
     if (lot.devYear + lag > y) continue;
     if (!inRect(U, lot.x, lot.y) || !inRect(U, lot.x + lot.w - 1, lot.y + lot.h - 1)) continue;
     // land revealed by a map pull-out develops over the next couple of years, not all at once

@@ -251,6 +251,7 @@ function tileFree(S, x, y, allowRoad) {
   if (M.road[i] === ROAD.FREEWAY) return 'Not on the freeway';
   if (!allowRoad && M.road[i]) return 'Not in the street';
   if (M.terrain[i] === TERRAIN.WASH) return 'Not in the flood channel';
+  if (M.clear && M.clear[i]) return 'Not on the boulevard\'s paved corner';
   return '';
 }
 function nearestNode(S, x, y, types, filter = () => true) {
@@ -321,7 +322,7 @@ export const ACTIONS = {
     return ok(cost, `${name} under construction`, { id: co.id });
   },
 
-  buildCabinet(S, { kind, x, y, rect: wantRect }, dry) {
+  buildCabinet(S, { kind, x, y, rect: wantRect, tract }, dry) {
     const G = S.state, yr = G.time.year, def = CABINETS[kind];
     if (!def) return no('Unknown cabinet');
     const avail = kind === 'fdh' ? 2001 : def.year;
@@ -330,7 +331,10 @@ export const ACTIONS = {
     const parent = nearestNode(S, x, y, ['co'], n => isLive(n));
     if (!parent) return no('Needs a working Central Office to connect to');
     // the brush hands each cabinet the chunk it paints; otherwise a default square around the site
-    const rect = wantRect ? fitRect(S, wantRect, def.maxRect) : defaultRect(S, x, y, def.maxRect);
+    // addTract via:'cabinet' hands it a whole tract (its area is the tract, sized and priced as such)
+    const T = tract != null && S.map.tracts ? S.map.tracts[tract] : null, U = G.unlocked;
+    const rect = T ? { x0: Math.max(T.x0, U.x0), y0: Math.max(T.y0, U.y0), x1: Math.min(T.x1, U.x1), y1: Math.min(T.y1, U.y1) }
+      : wantRect ? fitRect(S, wantRect, def.maxRect) : defaultRect(S, x, y, def.maxRect);
     const units = unitsInRect(S, rect);
     let tier, nUnits, medium;
     if (kind === 'sai') { tier = 'pairs'; nUnits = clamp(Math.ceil(units * 1.3 / 100) + 1, 2, 24); }
@@ -358,6 +362,7 @@ export const ACTIONS = {
     const cab = { id: G.nextId++, type: 'cab', kind, x, y, name: cabName(S, kind), built: yr, constructing: true, progress: 0, cond: 1, dmg: 0, out: '',
       rect, parent: parent.id, link: null, coils: false, dslPorts: kind === 'fttn' ? 96 : 0, dslTech: kind === 'fttn' ? 'vdsl' : 'adsl', vectoring: false,
       ponTech: kind === 'fdh' ? (parent.olt ? parent.olt.tech : 'bpon') : null, batteryHrs: def.powered ? 4 : 0, plantCond: 1 };
+    if (T) cab.tracts = [tract];
     if (kind === 'fdh') {
       if (!parent.olt) parent.olt = { tech: cab.ponTech, ports: 0 };
       parent.olt.ports += oltPorts;
