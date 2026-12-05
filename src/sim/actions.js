@@ -7,7 +7,7 @@ import {
 } from '../config.js';
 import { planWire, fiberPass, serviceTile, straightTiles, nodeAccess, tieIn } from './plant.js';
 import { clampRect, inRect, rectArea, fmtMoney, snapPath, clamp, rectIntersects } from './util.js';
-import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot } from './network.js';
+import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot, vectoringYear } from './network.js';
 import { creditLimitOf, bbPrice } from './economy.js';
 import { removeLink, refreshOutages, isPowered, godDisaster } from './events.js';
 import { registerSimRouting } from './routing.js';
@@ -565,6 +565,8 @@ export const ACTIONS = {
         const cr = { x0, y0, x1: Math.min(r.x1, x0 + size - 1), y1: Math.min(r.y1, y0 + size - 1) };
         if (!G.buildings.some(b => inRect(cr, b.x, b.y))) continue;
         if (G.nodes.some(n => n.type === 'cab' && n.kind === kind && inRect(cr, n.x, n.y))) continue;
+        // a same-kind cabinet whose area already contains the whole chunk covers it (its site may sit outside a sliver)
+        if (G.nodes.some(n => n.type === 'cab' && n.kind === kind && n.rect && n.rect.x0 <= cr.x0 && n.rect.y0 <= cr.y0 && n.rect.x1 >= cr.x1 && n.rect.y1 >= cr.y1)) continue;
         const site = findSite(S, cr);
         if (site) plan.push({ site, cr });
       }
@@ -925,7 +927,7 @@ export function nodeUpgradeCost(S, n, what, arg) {
     }
     case 'vectoring':
       if (!(isCab && n.kind === 'fttn')) return no('FTTN only');
-      if (yr < ACCESS.vdslv.year && !(G.rd.vector && yr >= 2011)) return no('Vectoring arrives in 2013');
+      if (yr < vectoringYear(G)) return no(`Vectoring arrives in ${ACCESS.vdslv.year}`);
       if (n.vectoring) return no('Already vectored');
       return ok(28000, 'VDSL2 vectoring: cancel crosstalk for up to 150 Mbit/s', { dur: 0.03 });
     case 'olt': {

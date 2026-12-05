@@ -1,6 +1,7 @@
 // The autopilot: a reasonably competent scripted engineer. Used by tools/bot.mjs for balancing and by
 // god mode's "jump to year" to build the network on the way. Plays only through S.act like a player.
 import { clusters } from './automation.js';
+import { vectoringYear } from './network.js';
 
 export function autopilotAlerts(S) {
   const G = S.state;
@@ -101,7 +102,7 @@ export function autopilotMonth(S) {
     }
   }
   for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'dlc' && y >= 1998.6 && (c.dslPorts || 0) < 48 && G.fin.cash > 500000) act('upgradeNode', { id: c.id, what: 'dsl', arg: 48 });
-  for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'fttn' && y >= 2013 && !c.vectoring) act('upgradeNode', { id: c.id, what: 'vectoring' });
+  for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'fttn' && y >= vectoringYear(G) && !c.vectoring) act('upgradeNode', { id: c.id, what: 'vectoring' });
   const hub = G.nodes.find(n => n.type === 'hub');
   if (y >= 1991.2 && !hub.meetMe) act('upgradeNode', { id: hub.id, what: 'meetMe' });
   if (y >= 1991.2 && !hub.transitTier) act('upgradeNode', { id: hub.id, what: 'transit', arg: { tier: 't1', units: 2 } });
@@ -119,6 +120,8 @@ export function autopilotMonth(S) {
       break;
     }
   }
+  // fiber phones die with the house power unless the ONT has a battery: fit them twice a year
+  if (y >= 2004 && G.fin.cash > 1.0e6 && Math.floor(y * 12) % 6 === 2 && G.buildings.some(b => b.fiber && !b.ontBatt && !b.constructing)) act('brush', { rect: { x0: 0, y0: 0, x1: S.map.W - 1, y1: S.map.H - 1 }, order: 'ontBattery' });
   // crews scale with network
   // wiring jobs queue by design (auto-wiring keeps a short backlog): count them gently
   const wireJobs = G.projects.filter(p => p.kind === 'wire').length;
