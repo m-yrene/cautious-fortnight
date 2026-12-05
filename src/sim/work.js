@@ -422,6 +422,7 @@ export function workView(S) {
     const onRoad = (c.state === 'drive' || c.state === 'return') && c.route;
     const routeT = onRoad ? Math.min(1, c.routeT + ey * drivePerYear() * speed / Math.max(1e-6, c.routeLen)) : (c.routeT ?? 1);
     let pos, stage, label, progress = 0, targetType = null, targetId = null;
+    let state = c.state === 'free' ? 'idle' : c.state;
     if (onRoad) { const q = along(c.route, routeT); pos = { x: q.x, z: q.z, heading: q.heading, target: null }; }
     if (p) {
       busyL++; assigned.add(p.id);
@@ -438,7 +439,13 @@ export function workView(S) {
       else stage = 'drive';
     } else {
       if (c.kind === 'line') idleL++; else idleR++;
-      stage = c.state === 'return' ? 'return' : 'idle';
+      // A slot whose project or repair is gone (finished or cancelled since the last crew step: projects
+      // complete after crewStep in a sim step) is not released until the next crewStep. Report it as that
+      // release will leave it: standing where the work ended (not back at the job's first tile), or still
+      // on the road if it was driving there; never as 'work' / 'drive' with nothing to do.
+      if (c.state === 'work') { state = 'idle'; if (c.kind === 'line' && c.end) pos = { x: c.end[0] + 0.5, z: c.end[1] + 0.5, heading: 0, target: null }; }
+      else if (c.state === 'drive') state = 'return';
+      stage = state === 'return' ? 'return' : 'idle';
       label = STAGE_LABEL[stage];
       p = null;
     }
@@ -447,7 +454,7 @@ export function workView(S) {
       pos = { x: c.x + 0.5, z: c.y + 0.5, heading: last ? last.heading : 0, target: null };
     }
     crews.push({
-      id: 'c' + c.slot, slot: c.slot, kind: c.kind, state: c.state === 'free' ? 'idle' : c.state,
+      id: 'c' + c.slot, slot: c.slot, kind: c.kind, state,
       projectId: p ? p.id : null, stage, stageLabel: STAGE_LABEL[stage] || 'Working', label, progress,
       x: pos.x, z: pos.z, heading: pos.heading || 0, target: pos.target || null, targetType, targetId, ug: !!pos.ug,
       route: c.route || null, routeT, dest: c.dest ? { x: c.dest.x + 0.5, z: c.dest.y + 0.5, label: c.dest.label } : null,
