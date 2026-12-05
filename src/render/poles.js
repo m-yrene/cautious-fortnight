@@ -14,7 +14,8 @@ import { litMaterial } from './materials.js';
 import { Inst } from './instpool.js';
 import { Ribbon } from './ribbon.js';
 import { powerPoleModel, poleModel, padMountModel, handholeModel, pedestalModel, stakeModel, dropMarkerModel, POWER_ATTACH } from './netmodels.js';
-import { poleSpot, streetNeighbors, serviceTile, nodeAccess, isUgCode } from '../sim/plant.js';
+import { poleSpot, streetNeighbors, serviceTile, nodeAccess, isUgCode, isCrossing } from '../sim/plant.js';
+import { spanY, groundSteps } from './wirepath.js';
 
 export const COMM_H = 0.465, FIBER_H = 0.438; // attachment heights above the pole foot
 const GROUND_LIFT = 0.026;                     // dashed underground marks sit just above the sidewalk
@@ -114,14 +115,14 @@ export class PlantLines {
     let px = ax, py = ay, pz = az;
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
-      const x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = ay + (by - ay) * t - sag * 4 * t * (1 - t);
+      const x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = spanY(ay, by, sag, t);
       this.seg(px, py, pz, x, y, z, k, d0 + L * (t - 1 / steps), d0 + L * t);
       px = x; py = y; pz = z;
     }
   }
   // line draped on the ground (dashed kinds), following the terrain
   ground(terrain, ax, az, bx, bz, k, lift = GROUND_LIFT, d0 = 0) {
-    const L = Math.hypot(bx - ax, bz - az), steps = Math.max(1, Math.ceil(L * 2));
+    const L = Math.hypot(bx - ax, bz - az), steps = groundSteps(L);
     let px = ax, pz = az, py = terrain.groundH(ax, az) + lift;
     for (let s = 1; s <= steps; s++) {
       const t = s / steps, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = terrain.groundH(x, z) + lift;
@@ -239,18 +240,35 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   // ---------- power company plant ----------
   const armX = new Float32Array(N), armZ = new Float32Array(N);
   let powerCopy = null;
-  const nbT = [];
   const ovp = M.overpass || new Uint8Array(N);
   const fwyLane = (i) => M.road[i] === ROAD.FREEWAY && !ovp[i];
-  // the pole a power span from street tile i reaches through neighbour j: j itself, or across an overpass
-  // deck (straight through, north-south) the street tile beyond it; -1 over the sunken freeway lanes
-  function spanEnd(i, j) {
-    if (SP.street(j)) return j;
+  // overpass crossings (an arterial over the freeway): their pole stands on the deck edge (poleSpot)
+  const cross = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (M.road[i] === ROAD.FREEWAY && isCrossing(M, i % W, (i / W) | 0)) cross[i] = 1;
+  const poleTile = (i) => SP.street(i) || cross[i] === 1;
+  // the pole a power span from tile i reaches through neighbour j: j itself, or across an overpass deck
+  // without a pole of its own (straight through, north-south) the street tile beyond it; -1 otherwise
+  function spanEnd(i, j, P) {
+    if (poleTile(j) && P[j] === 1) return j;
     if (!ovp[j] || (j % W) !== (i % W)) return -1;
     const step = j > i ? W : -W;
     let k = j, g = 0;
-    while (k >= 0 && k < N && ovp[k] && g++ < 8) k += step;
-    return k >= 0 && k < N && SP.street(k) ? k : -1;
+    while (k >= 0 && k < N && ovp[k] && P[k] !== 1 && g++ < 8) k += step;
+    return k >= 0 && k < N && poleTile(k) && P[k] === 1 ? k : -1;
+  }
+  // three conductors between the poles on tiles i and j (crossarm ends, sagging)
+  function conductors(i, j, steps) {
+    SP.spot(j);
+    const dx = sx[j] - sx[i], dz = sz[j] - sz[i];
+    const L = Math.hypot(dx, dz) || 1;
+    const px = -dz / L, pz = dx / L;
+    const si = armX[i] * px + armZ[i] * pz >= 0 ? 1 : -1, sj = armX[j] * px + armZ[j] * pz >= 0 ? 1 : -1;
+    const sag = Math.min(0.2, 0.012 + 0.03 * L);
+    for (let c = 0; c < 3; c++) {
+      const o = POWER_ATTACH[c][0], h = POWER_ATTACH[c][1];
+      powerLines.span(sx[i] + armX[i] * o * si, sy[i] + h, sz[i] + armZ[i] * o * si,
+        sx[j] + armX[j] * o * sj, sy[j] + h, sz[j] + armZ[j] * o * sj, sag, steps, K_POWER);
+    }
   }
   const padForce = new Uint8Array(N);
   function rebuildPower() {
@@ -258,6 +276,16 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     powerI.begin(); xfI.begin(); padI.begin(); powerLines.begin();
     padForce.fill(0);
     if (P) {
+      // power-line spans over the freeway / the wash (sim: S.powerSpans), between two real poles
+      const spans = [];
+      const spanNb = new Map();
+      for (const sp of sim.powerSpans || []) {
+        const a = sp[0], b = sp[1];
+        if (!(P[a] === 1 && P[b] === 1 && poleTile(a) && poleTile(b))) continue;
+        spans.push(a, b);
+        (spanNb.get(a) || spanNb.set(a, []).get(a)).push(b);
+        (spanNb.get(b) || spanNb.set(b, []).get(b)).push(a);
+      }
       // riser poles: an overhead line feeding an underground-power street drops down the pole to a pad-mount
       const riser = new Uint8Array(N);
       for (let i = 0; i < N; i++) {
@@ -267,31 +295,27 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
       }
       for (let i = 0; i < N; i++) {
         const p = P[i];
-        if (!p || !SP.street(i)) continue;
+        if (!p || !poleTile(i)) continue;
         SP.spot(i);
         if (p === 1) {
           // crossarm across the line: average of span directions (doubled angles so ±d agree)
-          const a = SP.streetNb(i);
+          const a = SP.streetNb(i), xs = spanNb.get(i);
           let c2 = 0, s2 = 0, any = 0;
-          for (let k = 0; k < a.length; k++) {
-            const j = a[k];
-            if (P[j] !== 1) continue;
-            SP.spot(j);
-            const th = Math.atan2(sz[j] - sz[i], sx[j] - sx[i]);
-            c2 += Math.cos(2 * th); s2 += Math.sin(2 * th); any++;
-          }
-          if (!any) for (let k = 0; k < a.length; k++) { const j = a[k]; SP.spot(j); const th = Math.atan2(sz[j] - sz[i], sx[j] - sx[i]); c2 += Math.cos(2 * th); s2 += Math.sin(2 * th); }
+          const dir = (j) => { SP.spot(j); const th = Math.atan2(sz[j] - sz[i], sx[j] - sx[i]); c2 += Math.cos(2 * th); s2 += Math.sin(2 * th); any++; };
+          for (let k = 0; k < a.length; k++) if (P[a[k]] === 1) dir(a[k]);
+          if (xs) for (const j of xs) dir(j);
+          if (!any) for (let k = 0; k < a.length; k++) dir(a[k]);
           const th = Math.hypot(c2, s2) > 0.3 ? Math.atan2(s2, c2) / 2 : Math.PI / 4;
           const ax = -Math.sin(th), az = Math.cos(th); // perpendicular to the line
           armX[i] = ax; armZ[i] = az;
           const rot = Math.atan2(-az, ax);
-          place(riser[i] || ihash(i * 3 + 1) < 0.14 ? xfI : powerI, sx[i], sy[i], sz[i], rot);
+          place(riser[i] || (!cross[i] && ihash(i * 3 + 1) < 0.14) ? xfI : powerI, sx[i], sy[i], sz[i], rot);
           if (riser[i]) {
             // riser conduit down the pole (on the street side of the pole, below the crossarm)
             const ox = -SP.ox[i] * 0.02, oz = -SP.oz[i] * 0.02;
             powerLines.seg(sx[i] + ox, sy[i] + POWER_ATTACH[0][1] - 0.02, sz[i] + oz, sx[i] + ox, sy[i] + 0.01, sz[i] + oz, K_POWER);
           }
-        } else if (p === 2 && (padForce[i] || ihash(i * 5 + 2) < 0.28)) {
+        } else if (p === 2 && SP.street(i) && (padForce[i] || ihash(i * 5 + 2) < 0.28)) {
           // pad-mount transformer just behind the sidewalk
           const ox = SP.ox[i], oz = SP.oz[i];
           if (ox || oz) {
@@ -301,25 +325,21 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
         }
       }
       // conductors: only between two real poles (never to a tile without one); across the freeway
-      // only along an overpass deck
+      // only along an overpass deck or as one of the sim's power spans
       for (let i = 0; i < N; i++) {
-        if (P[i] !== 1 || !SP.street(i)) continue;
+        if (P[i] !== 1 || !poleTile(i)) continue;
         const a = SP.streetNb(i);
         for (let k = 0; k < a.length; k++) {
-          const j = spanEnd(i, a[k]);
-          if (j <= i || P[j] !== 1) continue;
-          SP.spot(j);
-          const dx = sx[j] - sx[i], dz = sz[j] - sz[i];
-          const L = Math.hypot(dx, dz) || 1;
-          const px = -dz / L, pz = dx / L;
-          const si = armX[i] * px + armZ[i] * pz >= 0 ? 1 : -1, sj = armX[j] * px + armZ[j] * pz >= 0 ? 1 : -1;
-          const sag = 0.012 + 0.03 * L;
-          for (let c = 0; c < 3; c++) {
-            const o = POWER_ATTACH[c][0], h = POWER_ATTACH[c][1];
-            powerLines.span(sx[i] + armX[i] * o * si, sy[i] + h, sz[i] + armZ[i] * o * si,
-              sx[j] + armX[j] * o * sj, sy[j] + h, sz[j] + armZ[j] * o * sj, sag, 4, K_POWER);
-          }
+          const j = spanEnd(i, a[k], P);
+          if (j <= i) continue;
+          conductors(i, j, 4);
         }
+      }
+      for (let k = 0; k < spans.length; k += 2) {
+        const i = spans[k], j = spans[k + 1];
+        SP.spot(j);
+        const L = Math.hypot(sx[j] - sx[i], sz[j] - sz[i]);
+        conductors(i, j, Math.max(4, Math.ceil(L * 2.5)));
       }
     }
     powerI.end(); xfI.end(); padI.end(); powerLines.end();
@@ -327,7 +347,11 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   }
 
   // ---------- our plant: street cable, fiber, leads into nodes, drops ----------
+  // The wire shapes below (aerialSpan, ugEdge, lead, dropWire) are emitted into a sink: PlantLines when
+  // drawing, a WirePath (wirepath.js) when legPath() turns a flow leg into the polyline its particles ride.
   const own = new Uint8Array(N);
+  const nbT = [];
+  const EMPTY = new Uint8Array(N);
   const stCache = new Map(); // building id → [key, tileIndex]
   function svcTile(b) {
     const key = b.x * 4096 + b.y * 8 + (b.foot || 1) + (b.face & 3) * 0.1;
@@ -338,28 +362,77 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     stCache.set(b.id, [key, i]);
     return i;
   }
+  // where a lead-in cable ends at a node: CO/hub wall facing the pole, or the cabinet at the curb
+  const NT = { co: false, cx: 0, cz: 0, base: 0, half: 0.8, x: 0, z: 0 };
+  const roadAt = (tx, ty) => M.inb(tx, ty) ? M.road[M.idx(tx, ty)] : 0;
   function nodeTarget(n) {
-    // where a lead-in cable ends at a node: CO/hub wall facing the pole, or the cabinet at the curb
     if (n.type === 'co' || n.type === 'hub') {
-      const cx = n.x + 1, cz = n.y + 1, base = terrain.tileBase(n.x, n.y, 2);
-      return { co: true, cx, cz, base, half: 0.8 };
+      NT.co = true; NT.cx = n.x + 1; NT.cz = n.y + 1; NT.base = terrain.tileBase(n.x, n.y, 2);
+      return NT;
     }
     let x = n.x + 0.5, z = n.y + 0.5;
-    const roadAt = (tx, ty) => M.inb(tx, ty) ? M.road[M.idx(tx, ty)] : 0;
-    if (roadAt(n.x, n.y)) for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) if (!roadAt(n.x + dx, n.y + dy)) { x += dx * 0.36; z += dy * 0.36; break; }
-    return { co: false, x, z, y: terrain.groundH(x, z) };
+    if (roadAt(n.x, n.y)) {
+      if (!roadAt(n.x, n.y - 1)) z -= 0.36; else if (!roadAt(n.x + 1, n.y)) x += 0.36;
+      else if (!roadAt(n.x, n.y + 1)) z += 0.36; else if (!roadAt(n.x - 1, n.y)) x -= 0.36;
+    }
+    NT.co = false; NT.x = x; NT.z = z;
+    return NT;
   }
-  function lead(i, n, aerial, h, kA, kU) {
+  // cable nets: copper (G.dist) and fiber (G.fdist: a little lower on the poles, toward the road in the trench)
+  const CU = { h: COMM_H, kA: K_CU, kU: K_CUUG, off: 0, air: (i) => { const c = sim.state.dist[i]; return c !== undefined && !isUgCode(c); } };
+  const fUg = (i) => { const P = sim.power; return (P && P[i] === 2) || isUgCode(sim.state.dist[i] || 0); };
+  const FI = { h: FIBER_H, kA: K_FI, kU: K_FIUG, off: 0.02, air: (i) => !fUg(i) };
+  // aerial span between two supports (pole spots of tiles i and j)
+  function aerialSpan(sink, i, j, net) {
+    const L = Math.hypot(sx[j] - sx[i], sz[j] - sz[i]);
+    sink.span(sx[i], sy[i] + net.h, sz[i], sx[j], sy[j] + net.h, sz[j], Math.min(0.1, 0.01 + 0.028 * L), Math.max(3, Math.ceil(L * 3)), net.kA);
+  }
+  // cable edge i → j with at least one end underground: down the riser at an aerial support end, along the
+  // trench (dashed on the sidewalk), up the riser at the other end
+  function ugEdge(sink, i, j, net, ai, aj) {
+    const off = net.off;
+    if (ai && supportTile(i)) sink.seg(sx[i], sy[i] + net.h, sz[i], sx[i], sy[i] + 0.02, sz[i], net.kA);
+    sink.ground(terrain, sx[i] - SP.ox[i] * off, sz[i] - SP.oz[i] * off, sx[j] - SP.ox[j] * off, sz[j] - SP.oz[j] * off, net.kU, GROUND_LIFT + off * 0.1);
+    if (aj && supportTile(j)) sink.seg(sx[j], sy[j] + 0.02, sz[j], sx[j], sy[j] + net.h, sz[j], net.kA);
+  }
+  // lead from the pole/trench at tile i into node n
+  function lead(sink, i, n, aerial, net) {
     const t = nodeTarget(n);
     const x0 = sx[i], z0 = sz[i];
     if (t.co) {
       const tx = Math.max(t.cx - t.half, Math.min(t.cx + t.half, x0)), tz = Math.max(t.cz - t.half, Math.min(t.cz + t.half, z0));
-      if (aerial) commLines.span(x0, sy[i] + h, z0, tx, t.base + 0.42, tz, 0.02, 3, kA);
-      else commLines.ground(terrain, x0, z0, tx, tz, kU);
+      if (aerial) sink.span(x0, sy[i] + net.h, z0, tx, t.base + 0.42, tz, 0.02, 3, net.kA);
+      else sink.ground(terrain, x0, z0, tx, tz, net.kU, GROUND_LIFT);
     } else {
-      if (aerial) commLines.seg(x0, sy[i] + h, z0, x0, sy[i] + 0.02, z0, kA); // riser down the pole
-      commLines.ground(terrain, x0, z0, t.x, t.z, kU);
+      if (aerial) sink.seg(x0, sy[i] + net.h, z0, x0, sy[i] + 0.02, z0, net.kA); // riser down the pole
+      sink.ground(terrain, x0, z0, t.x, t.z, net.kU, GROUND_LIFT);
     }
+  }
+  // drop geometry of building b off street tile i (pole spot cached) → DG
+  const DG = { ug: false, fib: false, ax: 0, ah: 0, az: 0, px: 0, pz: 0, rot: 0 };
+  function dropGeo(b, i) {
+    const P = sim.power || EMPTY, D = sim.state.dist || {};
+    const f = b.foot || 1, bx = b.x + f / 2, bz = b.y + f / 2;
+    const stx = (i % W) + 0.5, stz = ((i / W) | 0) + 0.5;
+    let dx = stx - bx, dz = stz - bz;
+    const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+    const r = ihash(b.id * 13 + 7) - 0.5;
+    DG.ug = !!(b.ug || P[i] === 2 || isUgCode(D[i] || 0));
+    DG.fib = !!b.fiber;
+    // pedestal at the back of the sidewalk in front of the home (underground drops)
+    DG.px = stx - dx * 0.43 - dz * r * 0.5; DG.pz = stz - dz * 0.43 + dx * r * 0.5; DG.rot = r * 3;
+    // attachment on the house wall facing the street
+    const base = terrain.tileBase(b.x, b.y, f);
+    const top = heightOf('building', b);
+    DG.ah = base + Math.min(0.21, Math.max(0.08, (top - base) * 0.45));
+    DG.ax = bx + dx * 0.25 * f - dz * r * 0.22 * f; DG.az = bz + dz * 0.25 * f + dx * r * 0.22 * f;
+    return DG;
+  }
+  // the aerial drop wire between the pole at tile i and the house, as drawn
+  function dropWire(sink, i, g, toHouse) {
+    const h = g.fib ? FIBER_H : COMM_H, k = g.fib ? K_FIDROP : K_CUDROP;
+    if (toHouse) sink.span(sx[i], sy[i] + h, sz[i], g.ax, g.ah, g.az, 0.025, 3, k);
+    else sink.span(g.ax, g.ah, g.az, sx[i], sy[i] + h, sz[i], 0.025, 3, k);
   }
   const nbA = [];
   const ownD = new Uint8Array(N); // own poles needed only by drops
@@ -371,7 +444,8 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
   }
   // Off-street cable tiles (cross-country runs) get our own pole at the tile centre, unless the tile is a
   // road (freeway), a building or a node: those are passed through, the span runs on to the next support.
-  const supportTile = (i) => SP.street(i) || !(M.road[i] || M.terrain[i] === TERRAIN.WASH || (sim.bAt && sim.bAt[i] >= 0) || (sim.nAt && sim.nAt[i] >= 0));
+  // An overpass crossing with a power pole on its deck carries our cable on that pole.
+  const supportTile = (i) => SP.street(i) || (cross[i] ? !!(sim.power && sim.power[i] === 1) : !(M.road[i] || M.terrain[i] === TERRAIN.WASH || (sim.bAt && sim.bAt[i] >= 0) || (sim.nAt && sim.nAt[i] >= 0)));
   const nbW = [];
   // are street tiles i and j already joined by cable along the street (adjacent, or via one corner tile)?
   function streetLinked(i, j, has) {
@@ -382,8 +456,9 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     }
     return false;
   }
-  // Draw one cable network (copper or fiber). has(i): tile carries it; air(i): aerial there.
-  function drawNet(keys, has, air, h, kA, kU, off, ownNeed) {
+  // Draw one cable network (copper or fiber). has(i): tile carries it; net.air(i): aerial there.
+  function drawNet(keys, has, net, ownNeed) {
+    const air = net.air;
     for (const key in keys) {
       const i = +key;
       SP.spot(i);
@@ -409,32 +484,24 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
           if (j === i || j < i) continue; // each span once (from its lower end)
           if (g > 0 && g < 4 && SP.street(i) && SP.street(j) && streetLinked(i, j, has)) continue; // detour of the street cable
           SP.spot(j);
-          const L = Math.hypot(sx[j] - sx[i], sz[j] - sz[i]);
-          commLines.span(sx[i], sy[i] + h, sz[i], sx[j], sy[j] + h, sz[j], Math.min(0.1, 0.01 + 0.028 * L), Math.max(3, Math.ceil(L * 3)), kA);
+          aerialSpan(commLines, i, j, net);
           continue;
         }
         if (j < i && (SP.street(i) && SP.street(j) || SP.cableNb(j, has, nbT).indexOf(i) >= 0)) continue; // each edge once
         SP.spot(j);
-        const ix = sx[i] - SP.ox[i] * off, iz = sz[i] - SP.oz[i] * off, jx = sx[j] - SP.ox[j] * off, jz = sz[j] - SP.oz[j] * off;
-        if (!ai && !air(j)) commLines.ground(terrain, ix, iz, jx, jz, kU, GROUND_LIFT + off * 0.1);
-        else {
-          const a = ai ? i : j;
-          if (supportTile(a)) commLines.seg(sx[a], sy[a] + h, sz[a], sx[a], sy[a] + 0.02, sz[a], kA); // riser down the pole
-          commLines.ground(terrain, ix, iz, jx, jz, kU, GROUND_LIFT + off * 0.1);
-        }
+        ugEdge(commLines, i, j, net, ai, air(j));
       }
     }
   }
   function rebuildCable() {
-    const G = sim.state, P = sim.power || new Uint8Array(N);
+    const G = sim.state, P = sim.power || EMPTY;
     const D = G.dist || {}, F = G.fdist || {};
     own.fill(0);
     hhI.begin(); commLines.begin();
     const hasD = (j) => D[j] !== undefined;
     const hasF = (j) => F[j] !== undefined;
-    const dAir = (i) => !isUgCode(D[i]);
     // copper street cable: on the power poles (code 1) or our own poles (code 2), else underground
-    drawNet(D, hasD, dAir, COMM_H, K_CU, K_CUUG, 0, (i) => P[i] !== 1);
+    drawNet(D, hasD, CU, (i) => P[i] !== 1);
     for (const key in D) {
       const i = +key;
       if (!isUgCode(D[key]) || ihash(i * 7 + 5) >= 0.5) continue;
@@ -443,8 +510,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
       if (ox || oz) { const x = sx[i] - oz * 0.24 + ox * 0.01, z = sz[i] + ox * 0.24 + oz * 0.01; place(hhI, x, terrain.groundH(x, z), z, Math.atan2(-oz, ox)); }
     }
     // fiber street cable: shares the pole line (a little lower) or the trench (a little toward the road)
-    const fUg = (i) => P[i] === 2 || isUgCode(D[i] || 0);
-    drawNet(F, hasF, (i) => !fUg(i), FIBER_H, K_FI, K_FIUG, 0.02, (i) => P[i] !== 1 && !(D[i] && !isUgCode(D[i])));
+    drawNet(F, hasF, FI, (i) => P[i] !== 1 && !(D[i] && !isUgCode(D[i])));
     // leads into the nodes
     for (const n of G.nodes) {
       if (n.type === 'tower') continue;
@@ -465,13 +531,13 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
         }
         return best;
       };
-      if (copperNode) { const i = near(hasD); if (i >= 0) { SP.spot(i); lead(i, n, !isUgCode(D[i]), COMM_H, K_CU, K_CUUG); } }
-      if (fiberNode) { const i = near(hasF); if (i >= 0) { SP.spot(i); lead(i, n, !fUg(i), FIBER_H, K_FI, K_FIUG); } }
+      if (copperNode) { const i = near(hasD); if (i >= 0) { SP.spot(i); lead(commLines, i, n, CU.air(i), CU); } }
+      if (fiberNode) { const i = near(hasF); if (i >= 0) { SP.spot(i); lead(commLines, i, n, FI.air(i), FI); } }
     }
     hhI.end(); commLines.end();
   }
   function rebuildDrops() {
-    const G = sim.state, P = sim.power || new Uint8Array(N);
+    const G = sim.state, P = sim.power || EMPTY;
     const D = G.dist || {};
     ownD.fill(0);
     pedI.begin(); dropLines.begin();
@@ -481,29 +547,85 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
       const i = svcTile(b);
       if (i < 0) continue;
       SP.spot(i);
-      const f = b.foot || 1, bx = b.x + f / 2, bz = b.y + f / 2;
-      const stx = (i % W) + 0.5, stz = ((i / W) | 0) + 0.5;
-      let dx = stx - bx, dz = stz - bz;
-      const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
-      const r = ihash(b.id * 13 + 7) - 0.5;
-      const ug = b.ug || P[i] === 2 || isUgCode(D[i] || 0);
-      if (ug) {
-        // pedestal at the back of the sidewalk in front of the home
-        const x = stx - dx * 0.43 - dz * r * 0.5, z = stz - dz * 0.43 + dx * r * 0.5;
-        place(pedI, x, terrain.groundH(x, z), z, r * 3);
-        pedCount++;
-        continue;
-      }
-      const fib = !!b.fiber;
+      const g = dropGeo(b, i);
+      if (g.ug) { place(pedI, g.px, terrain.groundH(g.px, g.pz), g.pz, g.rot); pedCount++; continue; }
       if (P[i] !== 1 && !own[i] && !(D[i] && !isUgCode(D[i]))) ownD[i] = 1;
-      const base = terrain.tileBase(b.x, b.y, f);
-      const top = heightOf('building', b);
-      const ah = base + Math.min(0.21, Math.max(0.08, (top - base) * 0.45));
-      const ax = bx + dx * 0.25 * f - dz * r * 0.22 * f, az = bz + dz * 0.25 * f + dx * r * 0.22 * f;
-      const h = fib ? FIBER_H : COMM_H;
-      dropLines.span(sx[i], sy[i] + h, sz[i], ax, ah, az, 0.025, 3, fib ? K_FIDROP : K_CUDROP);
+      dropWire(dropLines, i, g, true);
     }
     pedI.end(); dropLines.end();
+  }
+
+  // ---------- flow legs → world polyline (what the traffic particles ride) ----------
+  // Same shapes as drawn above: the drop (house wall ↔ pole, or house → pedestal → trench underground),
+  // the street cable along the leg's tiles (spans between supports, risers, trench), the lead into the node.
+  const isTileXY = (p) => Number.isInteger(p[0]) && Number.isInteger(p[1]) && M.inb(p[0], p[1]);
+  const isStreetXY = (p) => isTileXY(p) && SP.street(p[1] * W + p[0]);
+  function dropPath(leg, out) {
+    const pts = leg.pts, n = pts.length;
+    if (n < 2) return false;
+    const fwd = isStreetXY(pts[n - 1]); // house → street
+    const st = fwd ? pts[n - 1] : pts[0], bc = fwd ? pts[0] : pts[n - 1];
+    if (!isStreetXY(st)) return false;
+    const bi = sim.bAt ? sim.bAt[M.idx(Math.floor(bc[0]), Math.floor(bc[1]))] : -1;
+    const b = bi >= 0 ? sim.state.buildings[bi] : null;
+    if (!b) return false;
+    const i = st[1] * W + st[0];
+    SP.spot(i);
+    const g = dropGeo(b, i);
+    if (g.ug) {
+      const start = out.n, off = g.fib ? FI.off : 0, k = g.fib ? K_FIUG : K_CUUG;
+      out.ground(terrain, g.ax, g.az, g.px, g.pz, k, GROUND_LIFT);
+      out.ground(terrain, g.px, g.pz, sx[i] - SP.ox[i] * off, sz[i] - SP.oz[i] * off, k, GROUND_LIFT + off * 0.1);
+      if (!fwd) out.reverseFrom(start);
+    } else dropWire(out, i, g, !fwd);
+    return true;
+  }
+  function distPath(leg, out) {
+    const pts = leg.pts, np = pts.length;
+    if (np < 2) return false;
+    const n = sim.nodeById ? sim.nodeById.get(leg.nodeId) : null;
+    const net = n && n.type === 'cab' && n.kind === 'fdh' ? FI : CU;
+    const f = n ? (n.type === 'co' || n.type === 'hub' ? 2 : 1) : 1;
+    const ncx = n ? n.x + f / 2 - 0.5 : NaN, ncy = n ? n.y + f / 2 - 0.5 : NaN;
+    const isNc = (p) => p[0] === ncx && p[1] === ncy;
+    // canonical order: service tile → node; a leg coming back from the node is built forward, then reversed
+    const rev = isNc(pts[0]) && !isNc(pts[np - 1]);
+    const start = out.n, air = net.air;
+    let prev = -1, prevAir = false;
+    for (let q = 0; q < np; q++) {
+      const p = pts[rev ? np - 1 - q : q];
+      if (q === np - 1 && n && isNc(p) && prev >= 0) { lead(out, prev, n, prevAir && supportTile(prev), net); break; }
+      const t = isTileXY(p) ? p[1] * W + p[0] : -1;
+      if (t < 0 || !(SP.street(t) || cross[t])) {
+        const x = p[0] + 0.5, z = p[1] + 0.5; // off the cable (a home no street reaches): along the ground
+        out.pt(x, terrain.groundH(x, z) + GROUND_LIFT, z, 0.5);
+        prev = -1;
+        continue;
+      }
+      SP.spot(t);
+      const a = air(t);
+      if (prev < 0) {
+        if (a && supportTile(t)) out.pt(sx[t], sy[t] + net.h, sz[t], 1);
+        else { const x = sx[t] - SP.ox[t] * net.off, z = sz[t] - SP.oz[t] * net.off; out.pt(x, terrain.groundH(x, z) + GROUND_LIFT + net.off * 0.1, z, 0.5); }
+        prev = t; prevAir = a;
+        continue;
+      }
+      if (t === prev) continue;
+      if (prevAir && a) {
+        if (!supportTile(t)) continue; // pass-through (an overpass without a pole): the span runs on
+        aerialSpan(out, prev, t, net);
+      } else ugEdge(out, prev, t, net, prevAir && supportTile(prev), a);
+      prev = t; prevAir = a;
+      if (out.full) break;
+    }
+    if (rev) out.reverseFrom(start);
+    return out.n > start;
+  }
+  // flow leg → world points appended to `out` (a WirePath) in the leg's direction; false: not a plant leg
+  function legPath(leg, out) {
+    if (leg.kind === 'drop') return dropPath(leg, out);
+    if (leg.kind === 'dist') return distPath(leg, out);
+    return false;
   }
 
   // ---------- planned work ----------
@@ -646,7 +768,7 @@ export function createPoles(sim, U, terrain, group, opts = {}) {
     for (const m of [powerMat, commMat, markMat, bobMat, paintMat, lineMat, planMat]) m.dispose();
   }
   return {
-    sync, setLayer, setShadows, setNight, dispose,
+    sync, setLayer, setShadows, setNight, dispose, legPath,
     timing,
     get stats() { return { power: powerI.n + xfI.n, own: ownI.n, pads: padI.n, handholes: hhI.n, pedestals: pedCount, lines: (powerLines.n + commLines.n + dropLines.n + planLines.n) / 2, stakes: stakeI.n, markers: markI.n }; },
   };

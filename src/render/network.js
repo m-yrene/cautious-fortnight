@@ -1,7 +1,8 @@
 // Network rendering: COs, hub, cabinets, cell towers, poles, wires, layer ribbons, serving rects.
 import * as THREE from 'three';
 import { WIRELESS, PALETTE, ROAD, TERRAIN, LINK_TIER_ORDER } from '../config.js';
-import { poleSpot, powerAt } from '../sim/plant.js';
+import { poleSpot, powerAt, isCrossing } from '../sim/plant.js';
+import { WirePath, F_HID } from './wirepath.js';
 import { litMaterial, srgb } from './materials.js';
 import { Inst } from './instpool.js';
 import { coModel, hubModel, generatorModel, cabinetModel, cellTowerModel, poleModel } from './netmodels.js';
@@ -225,6 +226,9 @@ export function createNetwork(sim, U, terrain, group) {
   // poles at tile centres (never on a freeway). A few cm between cables on the same poles.
   const WIRE = srgb(0x2a2724), UGC = srgb(0x9a6a3a), UGF = srgb(0x33b8d6);
   let poleKeys = new Map();
+  // link id → the drawn wire as a world polyline {a: Float32Array (x, y, z, flag)*, n, start: path[0]}
+  let polys = new Map();
+  const wp = new WirePath(1024, 1 << 20);
   const isStreet = (x, y) => { const r = roadAt(x, y); return r === ROAD.LOCAL || r === ROAD.ARTERIAL; };
   // waypoint path (0/45/90 segments) → every tile it crosses
   function expandPath(path) {
@@ -250,7 +254,8 @@ export function createNetwork(sim, U, terrain, group) {
       const [tx, ty] = tiles[k];
       const end = k === 0 || k === T - 1;
       if (end) { const x = tx + 0.5, z = ty + 0.5; out.push([x, z, terrain.groundH(x, z), 0]); continue; }
-      if (isStreet(tx, ty)) {
+      // street tiles, and overpass crossings with a power pole on the deck: on the pole line
+      if (isStreet(tx, ty) || (!ug && powerAt(sim, tx, ty) === 1 && isCrossing(M, tx, ty))) {
         const s = poleSpot(M, tx, ty);
         out.push([s[0], s[1], terrain.groundH(s[0], s[1]), powerAt(sim, tx, ty) === 1 ? 2 : 1]);
         continue;
@@ -270,6 +275,7 @@ export function createNetwork(sim, U, terrain, group) {
     const G = sim.state;
     poleI.begin(G.links.length * 8);
     poleKeys = new Map();
+    polys = new Map();
     const wb = new WideBuf();
     const segs = [];   // pick segments (3D, where the wire is drawn): ax, ay, az, bx, by, bz
     linkSegIds = [];
@@ -298,52 +304,49 @@ export function createNetwork(sim, U, terrain, group) {
       const mode = l.constructing ? 2 : l.ug ? 1 : 0;
       const sp = supports(expandPath(path), !!l.ug);
       if (sp.length < 2) return;
-      const ugH = (x, z) => terrain.underFreeway && terrain.underFreeway(x, z);
-      let L = 0;
-      for (let i = 1; i < sp.length; i++) L += Math.hypot(sp[i][0] - sp[i - 1][0], sp[i][1] - sp[i - 1][1]);
-      const limit = L * prog + 1e-3;
+      // the wire as one polyline (shared with the traffic particles riding it: linkPoly)
+      wp.begin();
       if (l.ug) {
-        // dashed line on the ground along the sidewalk
-        let d = 0;
-        for (let i = 1; i < sp.length && d < limit; i++) {
+        // on the ground along the sidewalk (dashed; hidden in conduit under the sunken freeway)
+        for (let i = 1; i < sp.length; i++) {
           const ax = sp[i - 1][0], az = sp[i - 1][1], bx = sp[i][0], bz = sp[i][1];
-          const sl = Math.hypot(bx - ax, bz - az), steps = Math.max(1, Math.ceil(sl * 2));
-          for (let s = 0; s < steps; s++) {
-            const t0 = s / steps, t1 = (s + 1) / steps;
-            if (d + sl * t1 > limit) break;
-            const x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0, x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1;
-            if (ugH((x0 + x1) / 2, (z0 + z1) / 2)) continue; // in conduit under the freeway
-            const y0 = terrain.groundH(x0, z0) + 0.04, y1 = terrain.groundH(x1, z1) + 0.04;
-            wb.seg(x0, y0, z0, x1, y1, z1, col, dmg, mode === 2 ? 2 : 1, d + sl * t0, d + sl * t1, w);
-          }
+          wp.ground(terrain, ax, az, bx, bz, 5 /* dashed underground kind */, 0.04);
           segs.push(ax, terrain.groundH(ax, az) + 0.04, az, bx, terrain.groundH(bx, bz) + 0.04, bz); linkSegIds.push(l);
-          d += sl;
         }
-        return;
-      }
-      // aerial: below our street cable, a few cm apart per link
-      const lift = 0.415 - (li % 3) * 0.022, endLift = 0.3;
-      let d = 0;
-      for (let i = 0; i < sp.length; i++) {
-        const p = sp[i];
-        if (i > 0) {
-          const q = sp[i - 1];
+      } else {
+        // aerial: below our street cable, a few cm apart per link
+        const lift = 0.415 - (li % 3) * 0.022, endLift = 0.3;
+        for (let i = 1; i < sp.length; i++) {
+          const q = sp[i - 1], p = sp[i];
           const sl = Math.hypot(p[0] - q[0], p[1] - q[1]);
-          if (d >= limit) break;
           const ay = q[2] + (i - 1 === 0 ? endLift : lift), by = p[2] + (i === sp.length - 1 ? endLift : lift);
           const sag = Math.min(0.12, 0.012 + sl * 0.03);
-          const S = Math.max(3, Math.ceil(sl * 3));
-          const frac = Math.min(1, (limit - d) / (sl || 1));
-          for (let s = 0; s < S; s++) {
-            const t0 = s / S * frac, t1 = (s + 1) / S * frac;
-            const y0 = ay + (by - ay) * t0 - sag * 4 * t0 * (1 - t0), y1 = ay + (by - ay) * t1 - sag * 4 * t1 * (1 - t1);
-            wb.seg(q[0] + (p[0] - q[0]) * t0, y0, q[1] + (p[1] - q[1]) * t0, q[0] + (p[0] - q[0]) * t1, y1, q[1] + (p[1] - q[1]) * t1, col, dmg, mode, d + sl * t0, d + sl * t1, w);
-          }
+          wp.span(q[0], ay, q[1], p[0], by, p[1], sag, Math.max(3, Math.ceil(sl * 3)), 1 /* aerial kind */);
           segs.push(q[0], (ay + by) / 2 - sag, q[1], p[0], (ay + by) / 2 - sag, p[1]); linkSegIds.push(l);
-          d += sl;
-          if (frac < 1) break;
         }
-        if (p[3] === 1) ownPole(p[0], p[2], p[1]);
+        // our own poles, as far as the line is built
+        let ds = 0, Ls = 0;
+        for (let i = 1; i < sp.length; i++) Ls += Math.hypot(sp[i][0] - sp[i - 1][0], sp[i][1] - sp[i - 1][1]);
+        for (let i = 0; i < sp.length; i++) {
+          if (i) ds += Math.hypot(sp[i][0] - sp[i - 1][0], sp[i][1] - sp[i - 1][1]);
+          if (sp[i][3] === 1 && ds <= Ls * prog + 1e-3) ownPole(sp[i][0], sp[i][2], sp[i][1]);
+        }
+      }
+      const A = wp.a, n = wp.n;
+      polys.set(l.id, { a: A.slice(0, n * 4), n, start: path[0] });
+      // draw it (constructing links: up to their progress along the ground distance)
+      let L = 0;
+      for (let i = 1; i < n; i++) L += Math.hypot(A[i * 4] - A[i * 4 - 4], A[i * 4 + 2] - A[i * 4 - 2]);
+      const limit = L * prog + 1e-3, mode2 = mode === 2 ? 2 : l.ug ? 1 : mode;
+      let d = 0;
+      for (let i = 1; i < n && d < limit; i++) {
+        const o = i * 4, ax = A[o - 4], ay = A[o - 3], az = A[o - 2];
+        let bx = A[o], by = A[o + 1], bz = A[o + 2];
+        const sl = Math.hypot(bx - ax, bz - az);
+        let d1 = d + sl;
+        if (d1 > limit) { const u = (limit - d) / (sl || 1); bx = ax + (bx - ax) * u; by = ay + (by - ay) * u; bz = az + (bz - az) * u; d1 = limit; }
+        if (A[o + 3] !== F_HID) wb.seg(ax, ay, az, bx, by, bz, col, dmg, mode2, d, d1, w);
+        d += sl;
       }
     });
     poleI.end();
@@ -460,7 +463,8 @@ export function createNetwork(sim, U, terrain, group) {
     for (const m of [bodyMat, winMat, wireMat, ribbonMat, rectMat]) m.dispose();
   }
 
-  return { rebuild, setLayer, nearestLink, setShadows, setNight, dispose, nodeHeight, get coCenters() { return coCenters; }, get layer() { return lastLayer; } };
+  const linkPoly = (id) => polys.get(id) || null;
+  return { rebuild, setLayer, nearestLink, setShadows, setNight, dispose, nodeHeight, linkPoly, get coCenters() { return coCenters; }, get layer() { return lastLayer; } };
 }
 
 const _tc = new THREE.Color();

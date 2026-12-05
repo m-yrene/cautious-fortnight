@@ -406,8 +406,19 @@ left-drag pans when no tool is active.
   `CHANNEL.dipFloorH` near the cut and is clipped there. Channel tiles get a 4×4 terrain sub-grid carved
   just under the concrete. Geometry numbers live in `config.js` (`CHANNEL`, `FREEWAY`).
 * Plant (`poles.js`): power conductors only between two real poles; across the freeway only along an
-  overpass deck. Aerial cable never spans the sunken lanes, nor ends at a tile without a support; no own
+  overpass deck (overpass crossings with power get a pole on the deck edge, which also carries our aerial
+  cable and feeders) or as one of the sim's `S.powerSpans` (freeway/wash spans; drawn only when both ends
+  are poles). Aerial cable never spans the sunken lanes, nor ends at a tile without a support; no own
   poles in the channel. Riser poles (transformer + conduit) where overhead power feeds an underground street.
+* **Wire geometry is shared with the traffic particles** (`render/wirepath.js`): every wire is emitted
+  through the same `seg` / `span` (sag) / `ground` (draped, deck-aware `groundH`) calls into either a
+  line buffer (drawn) or a `WirePath` polyline. `poles.legPath(leg, out)` turns a flow's `drop` / `dist`
+  leg into the drawn drop / street cable / lead-in (risers and trench included);
+  `network.linkPoly(linkId)` is each link's drawn wire as a polyline (built while drawing it);
+  `legToWorld(leg, out, poles, network, terrain)` dispatches. `particles.js` rides those polylines
+  (simplified within 0.025 units, ring pool of x, y, z, distance, flag; underground runs dim, conduit under
+  the freeway hidden, drops slower); blocked flows stop at their CO leg (`coLeg`) where the wire meets the
+  CO wall, and flash there.
 * Trunk/feeder/backhaul links (`network.js`) are screen-widened quads, ~2–3 device px by tier
   (`linkWidthPx`), one draw call; street cable and drops stay 1-px lines. `pick()` marches from above the
   tallest object and measures links along the ray at each wire's drawn height.
