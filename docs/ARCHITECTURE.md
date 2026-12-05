@@ -384,7 +384,11 @@ the trunk rule auto-upgrades it when saturated). `views.inspect` delegates `isp`
 r.frame(dtSeconds)                     // draw; rebuild instance buffers when G._rev changes
 r.resize()
 r.setLayer(layerId)                    // 'none' | LAYERS ids
-r.pick(clientX, clientY) → {x, y, building, node, link} | null
+r.pick(clientX, clientY) → {x, y, building, node, link, wx, wy, crew} | null  // crew: slot of a truck under the cursor (checked first), else null
+r.pickCrew(clientX, clientY) → slot | null   // screen-space pick against the drawn trucks (radius ~0.45 tile, 14–40 px)
+r.setCrewFocus(slot | null)            // highlight a truck (ring), its remaining route on the road, a pin at its destination
+r.crewFocus                            // the focused slot (getter)
+r.crewPosition(slot) → {x, y, z, heading} | null  // where the truck is drawn (world), e.g. to fly the camera there
 r.setPreview(p | null)                 // {rect?, path?, point?, ok: bool, label?}
 r.setSelection({type, id} | null)      // highlight + show serving rect
 r.focus(x, y, zoom?)                   // fly camera to tile
@@ -394,6 +398,29 @@ r.shake(intensity)                     // camera shake (quakes)
 ```
 Controls: wheel zoom, right-drag pan, middle-drag rotate (also Q/E), R/F tilt, WASD/arrow pan,
 left-drag pans when no tool is active.
+
+### Crew trucks (`render/crews.js`)
+Animated from `sim.workView().crews` alone (one vehicle per crew `slot`, stable; no hand-off between crews,
+no pathfinding of its own):
+* **Driving** (`state` drive/return): the truck follows the sim's `route` at `routeT` (track = route tiles
+  with the right-hand lane offset baked in and rounded corners; distances on the centre line so routeT maps
+  1:1). Speed is the sim's (`CREWS.driveTilesPerSec` × game speed); when it lags (folding the boom first) it
+  catches up at ≤1.6× that. A new route that starts more than 2.5 tiles from the truck, or a sim position it
+  cannot reach along the street, is a **fade out / fade in**, never a slide across lots. Heights from
+  `groundH` (bridge and overpass decks); a wheel over the sunken lanes or the open channel takes the height
+  under the truck, and a truck on such a tile (a short hop to a cross-country job) is hidden.
+* **On site** (`state` work): parks on the street tile of the job, right-hand side, the work (`target`) on the
+  kerb side, slid along the street (±0.42) so the bucket reaches; each new step of a job is a short drive
+  (≤3.2 tiles, straight along the street) or a fade. Bucket truck: boom folded on the road; at a pole job the
+  bucket rises to the communications space at `poleSpot`; for an aerial drop first to the pole top, then
+  (after `DROP_HOLD`) down to the house attachment (same point the drop wire ends at in `poles.js`); the boom
+  is clamped to its length (it aims as far as it reaches). Underground work: trencher; node build: crane;
+  repairs: service truck.
+* **Idle**: parks in a yard space near its CO: spaces are both curbs of straight, drivable street tiles found
+  by a BFS (`canDrive`) from the CO access tile (no intersections, decks or the access tile), nearest first,
+  one truck per curb per tile (spacing 1 tile ≥ truck length); returning trucks drive into their space.
+* Progress bars (one instanced mesh, with the queued-project markers) only for `state === 'work'`.
+* `crews.stats` `{ms, viewMs, vehicles}`: update cost (EMA, ms) without / of the workView call.
 
 ### Ground surface, roads and structures (`render/terrain.js`)
 * **`terrain.groundH(x, z)`** (alias `terrain.surfaceH`, exposed as `r.groundH(x, z)`) — world height of the
