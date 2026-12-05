@@ -130,20 +130,42 @@ export function assignServing(S) {
       b.node = fn.id; b.loopKft = cachedLoop(S, b, fn, epoch); b.coiled = false; b.reach = 99; b.voiceQ = 1;
       continue;
     }
-    b.node = cn ? cn.id : null;
-    if (!cn) { b.loopKft = 0; b.coiled = false; b.reach = 0; b.voiceQ = 0; continue; }
-    const L = cachedLoop(S, b, cn, epoch);
-    b.loopKft = L;
-    const base = reachFor(S, cn, false);
-    const coilHost = cn.type === 'co' || cn.kind === 'sai';
-    let coilFlag = coilHost && cn.coils;
-    if (cn.kind === 'sai' && !coilFlag) { const co = coOf(S, cn); coilFlag = co && co.coils; }
-    b.coiled = !!(coilFlag && L > base);
-    b.reach = reachFor(S, cn, b.coiled);
+    if (!cn) { b.node = null; b.loopKft = 0; b.coiled = false; b.reach = 0; b.voiceQ = 0; continue; }
+    let q = loopQuality(S, cn, cachedLoop(S, b, cn, epoch));
+    if (q.L > q.reach) {
+      // Overlapping areas: the precedence node (smallest cabinet area, else nearest CO) leaves this loop
+      // out of reach — the street path to it can run far around a block. Take whichever other covering
+      // node gives the clearest loop (another cabinet, or a CO), so a cabinet placed beside noisy homes
+      // actually picks them up.
+      for (const alt of copperCabs.concat(cos)) {
+        if (alt === cn || alt.retired || !inArea(S, alt, b.x, b.y)) continue;
+        const qa = loopQuality(S, alt, altLoop(S, b, alt, epoch));
+        if (qa.L - qa.reach < q.L - q.reach - 0.05) { cn = alt; q = qa; if (q.L <= q.reach) break; }
+      }
+      b.cnode = cn.id;
+    }
+    b.node = cn.id;
+    b.loopKft = q.L; b.coiled = q.coiled; b.reach = q.reach;
     // voice quality 1 = clear, falls to 0 at reach + margin
-    b.voiceQ = L <= b.reach ? 1 : Math.max(0, 1 - (L - b.reach) / NOISE_MARGIN_KFT);
+    b.voiceQ = q.L <= q.reach ? 1 : Math.max(0, 1 - (q.L - q.reach) / NOISE_MARGIN_KFT);
   }
   endLoopPass(S);
+}
+function loopQuality(S, cn, L) {
+  const base = reachFor(S, cn, false);
+  const coilHost = cn.type === 'co' || cn.kind === 'sai';
+  let coilFlag = coilHost && cn.coils;
+  if (cn.kind === 'sai' && !coilFlag) { const co = coOf(S, cn); coilFlag = co && co.coils; }
+  const coiled = !!(coilFlag && L > base);
+  return { L, coiled, reach: reachFor(S, cn, coiled) };
+}
+// Loops to the other nodes that cover a noisy home (few homes): cached per building and epoch.
+function altLoop(S, b, n, epoch) {
+  const w = (b.wired ? 1 : 0) + (b.fiber ? 2 : 0);
+  if (!b._lkAlt || b._lkAlt.e !== epoch || b._lkAlt.w !== w) b._lkAlt = { e: epoch, w, m: new Map() };
+  let v = b._lkAlt.m.get(n.id);
+  if (v === undefined) { v = loopAlong(S, b, n); b._lkAlt.m.set(n.id, v); }
+  return v;
 }
 
 // What broadband tech and speed (Mbps) can this building get from us right now?

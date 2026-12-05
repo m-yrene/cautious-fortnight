@@ -18,7 +18,7 @@ function free(S, x, y, foot = 1) {
     const X = x + dx, Y = y + dy;
     if (!M.inb(X, Y)) return false;
     const i = M.idx(X, Y);
-    if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] || M.terrain[i] === 2 || M.terrain[i] === 1) return false;
+    if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] || M.terrain[i] === 2 || M.terrain[i] === 1 || (M.clear && M.clear[i])) return false;
     const U = G.unlocked; if (X < U.x0 || X > U.x1 || Y < U.y0 || Y > U.y1) return false;
   }
   return true;
@@ -103,8 +103,14 @@ export function autopilotMonth(S) {
   if (y >= 2004 && G.fin.cash > 1.0e6 && G.fin.debt < 12e6 && Math.floor(y * 12) % 4 === 0) {
     const cands = G.nodes.filter(n => (n.type === 'cab' && n.kind !== 'fdh') || n.type === 'co').filter(n => !G.nodes.some(f => f.type === 'cab' && f.kind === 'fdh' && Math.abs(f.x - n.x) + Math.abs(f.y - n.y) < 12));
     cands.sort((a, b) => (a.plantCond ?? 1) - (b.plantCond ?? 1));
-    const c = cands[0];
-    if (c) { const r = c.type === 'co' ? { x0: c.x - 15, y0: c.y - 15, x1: c.x + 15, y1: c.y + 15 } : c.rect; act('brush', { rect: r, order: 'fttp' }); }
+    // the oldest copper first; skip areas fiber hubs already cover (else the overbuild stalls on one pick for good)
+    let tries = 0;
+    for (const c of cands) {
+      const rect = c.type === 'co' ? { x0: c.x - 15, y0: c.y - 15, x1: c.x + 15, y1: c.y + 15 } : c.rect;
+      if (!S.estimate('brush', { rect, order: 'fttp' }).ok) { if (++tries >= 6) break; continue; }
+      act('brush', { rect, order: 'fttp' });
+      break;
+    }
   }
   // crews scale with network
   // wiring jobs queue by design (auto-wiring keeps a short backlog): count them gently

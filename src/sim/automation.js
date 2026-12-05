@@ -50,6 +50,14 @@ export function automation(S) {
     if (G.isp.enabled && co.modems > 0 && (co._bModem || 0) > 0.03) {
       fixOrAlert(S, R.autoPorts, 'modem' + co.id, 1, { kind: 'auto', title: `${co.name}: Modem Bank Busy`, text: `Our ISP customers are getting busy signals ${fmtPct(co._bModem, 0)} of the time. They will leave for a rival ISP.`, terms: ['Modem Bank'], focus: { x: co.x, y: co.y }, fix: 'Add 96 modems' }, 'upgradeNode', { id: co.id, what: 'modems', arg: 96 });
     }
+    // OLT: fiber hubs need a PON port per 32 subscribers; when they're all spoken for, cutovers stall
+    if (co.olt && co.olt.ports) {
+      let need = 0;
+      for (const f of G.nodes) if (f.type === 'cab' && f.kind === 'fdh' && coOf(S, f) === co) need += Math.ceil(((f._ponSubs || 0) + 1) / 32);
+      if (need >= co.olt.ports) {
+        fixOrAlert(S, R.autoPorts, 'olt' + co.id, 1, { kind: 'auto', title: `${co.name}: PON Ports Full`, text: `Fiber subscribers fill ${need} of ${co.olt.ports} OLT ports (each feeds 32 homes). Homes waiting to move to fiber stay on copper until there is room.`, terms: ['FTTP'], focus: { x: co.x, y: co.y }, fix: 'Add 4 PON ports' }, 'upgradeNode', { id: co.id, what: 'olt', arg: co.olt.tech });
+      }
+    }
     if (co._dslFull && co.dslPorts > 0) {
       fixOrAlert(S, R.autoPorts, 'dsl' + co.id, 1, { kind: 'auto', title: `${co.name}: DSL Ports Full`, text: 'Customers want DSL and the DSLAM is full.', terms: ['DSL'], focus: { x: co.x, y: co.y }, fix: 'Add 96 DSL ports' }, 'upgradeNode', { id: co.id, what: 'dsl', arg: 96 });
       co._dslFull = false;
@@ -102,9 +110,13 @@ export function automation(S) {
       if (!b.node) unserved.push(b); else if (b.voiceQ < 1 && !b.fiber) noisy.push(b);
     }
     if (noisy.length >= 4) {
-      const c = clusters(noisy, 12)[0];
+      // skip clusters an active cabinet already covers or one is being built for: placing another
+      // beside it every few weeks (before the first is even spliced) only piles up debt
+      const fixing = cl => G.nodes.some(n => n.type === 'cab' && n.kind !== 'fdh' && (n.constructing || n.kind !== 'sai') && Math.abs(n.x - cl.x) + Math.abs(n.y - cl.y) < 8);
+      const all = clusters(noisy, 12);
+      const free = all.find(cl => !fixing(cl)), c = free || all[0];
       const kind = y >= 2006 && R.longLoops === 'auto-cabinet' ? 'fttn' : 'dlc';
-      if (R.longLoops === 'auto-cabinet' && y >= 1995) {
+      if (free && R.longLoops === 'auto-cabinet' && y >= 1995) {
         const site = nearFree(S, c.x, c.y);
         if (site && cooldown(G, 'autocab', 0.1)) { const r = S.act('buildCabinet', { kind, x: site[0], y: site[1] }); if (r.ok) S.news(`Engineering placed ${S.nodeById.get(r.id).name} for ${noisy.length} noisy long loops.`, 'auto', site[0], site[1]); }
       } else if (R.longLoops !== 'off' && cooldown(G, 'noisy', 1.5)) {
@@ -178,7 +190,7 @@ function nearFree(S, cx, cy, foot = 1) {
       const tx = x + fx, ty = y + fy;
       if (!M.inb(tx, ty) || !inRect(G.unlocked, tx, ty)) { ok = false; break; }
       const i = M.idx(tx, ty);
-      if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] === 3 || M.terrain[i] === 2 || (foot > 1 && M.road[i])) { ok = false; break; }
+      if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] === 3 || M.terrain[i] === 2 || (M.clear && M.clear[i]) || (foot > 1 && M.road[i])) { ok = false; break; }
     }
     if (ok) return [x, y];
   }

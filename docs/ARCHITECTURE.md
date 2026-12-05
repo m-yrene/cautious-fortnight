@@ -56,7 +56,9 @@ M = {
                             //   (out to CHANNEL.lip) touches is TERRAIN.WASH (no lots/trees/local streets)
   overpass: Uint8Array(W*H) // 1 on freeway tiles where an arterial crosses on an overpass deck (north-south)
   diag:     Uint8Array(W*H) // 1 on diagonal-boulevard tiles (45° paint joins consecutive ones)
-  clear:    Uint8Array(W*H) // 1 on the boulevard's corner tiles (half paved): no lots, buildings or trees
+  clear:    Uint8Array(W*H) // 1 on the boulevard's corner tiles (half paved): no lots, buildings, nodes or trees
+  lots:     [{i, x, y, w, h, kind, devYear, face, ..., cut?}] // cut: its drop would hang off a street stub the
+                            //   freeway/wash cuts off from the street network — never developed (lotAt −1)
   freewayY                  // first freeway row (the freeway is rows freewayY, freewayY+1)
 }
 ```
@@ -240,7 +242,8 @@ CrewSlot = { slot /* stable id */, kind: 'line'|'repair', state: 'idle'|'drive'|
 Each step (`crewStep`): crews whose job finished, was cancelled or was repaired are released where the work
 ended; free line crews take ready projects in queue order (nearest free crew to the job; auto-wiring jobs only
 after everything else; a crew keeps its job until done); free repair crews spread over damaged nodes/links (most
-important first, then double up); crews with nothing to do drive back to the nearest live CO. A crew first
+important first — offices, then whatever has the most customers behind it — then double up); line crews with
+nothing to do drive back to the nearest live CO, repair crews to their own yard (round robin over the live COs). A crew first
 **drives** to the job site along the streets (BFS over `streetNeighbors`: never through the freeway except at
 arterial crossings, over the wash only on road/bridge tiles; short hops onto/off the street at either end) at
 `CREWS.driveTilesPerSec` (3 tiles per real second at 1×, i.e. 2160 tiles per game year), then **works**; only
@@ -340,16 +343,21 @@ arterials, split at the freeway; `M.tractId` Int16Array per tile, −1 on arteri
 reachKft, lots, unreachable, coiled}`. A CO's or cabinet's area = `node.rect` ∪ `node.tracts` (saved);
 **every serving-membership check uses `inArea(S, node, x, y)`** (areas.js); `areaBounds(S, node)` is the
 bounding box. `setRect` still works. Inspect results for COs/cabinets add `tracts: [ids]`.
+Where areas overlap, a home's serving node is the covering copper cabinet with the smallest area, else the
+nearest covering CO — unless that loop is out of reach, in which case the covering node with the clearest loop
+wins (`assignServing`), so a cabinet set beside noisy homes picks them up.
 - `act('addTract', {id, tract})` (or `{id, x, y}`): ok when the worst loop (street path from the node to the
   tract's far homes, or its lots while empty) is within `reachFor(node)`; `estimate` returns `tract` info.
   Beyond reach → `{ok:false, msg, tract, options}`, options in order:
-  `{kind:'power', label, action:'upgradeNode', args:{id: co, what:'power'}, cost, covers, enabled}` while a
-  higher loop-power tier exists; `{kind:'coils', …args:{id, what:'coils', arg:true}}` if `rules.allowCoils`
+  `{kind:'power', label, action:'upgradeNode', args:{id: co, what:'power'}, cost, covers, steps, totalCost,
+  enabled}` only when some available loop-power tier reaches the worst loop (`covers` = the next tier does;
+  otherwise the label says how far short the next tier is and how many upgrades reach it); `{kind:'coils', …args:{id, what:'coils', arg:true}}` if `rules.allowCoils`
   is 'yes' and coils would cover it (they block DSL later); always `{kind:'cabinet', label:'Needs a cabinet:
   place one automatically', action:'addTract', args:{id, tract, via:'cabinet'}, cost, cabinet, site}` and
   `{kind:'cabinetHand', label:'Place the cabinet yourself', tool:'cabinet', cabinet, tract}`.
 - `act('addTract', {id, tract, via:'cabinet'})`: auto-sites a cabinet in the tract via `buildCabinet`
-  (cross-connect if the CO's loop power reaches through it, else DLC; FTTN from 2006); its area is the tract.
+  (cross-connect if the CO's loop power reaches through it, else DLC; FTTN from 2006); its area is the tract
+  (`buildCabinet {…, tract}` sizes, prices and sets the area from the tract, so the estimate is the charge).
 - `act('removeTract', {id, tract})`.
 
 **Flows ride the cables (N11/B15)**: `sim.sampleFlows(n)` items keep `path` (the flattened legs) and add
