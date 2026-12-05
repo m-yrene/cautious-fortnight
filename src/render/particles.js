@@ -8,7 +8,7 @@
 import { PALETTE } from '../config.js';
 import { PointCloud } from './points.js';
 import { srgb } from './materials.js';
-import { WirePath, legToWorld, F_HID, F_DROP } from './wirepath.js';
+import { WirePath, legToWorld, F_HID, F_DROP, isFlag } from './wirepath.js';
 
 const STRIDE = 5;
 const POOL = (1 << 22) - ((1 << 22) % STRIDE); // floats in the path ring pool
@@ -17,6 +17,7 @@ const BASE_SPEED = 4.2;        // tiles per second at 1x
 const HEIGHT = 0.36;           // legacy flows without legs: above the ground
 const TOL2 = 0.025 * 0.025;    // path simplification tolerance (world units, squared; a dot is ~0.3 across)
 const DROP_SLOW = 2.5;         // a particle crosses a drop this many times slower
+const JOIN_GAP = 0.06;         // legs whose ends are further apart than this (sum of |dx|,|dy|,|dz|) are joined by a hidden hop
 const CO_HALF = 0.8;           // half the CO / hub building footprint (poles.js lead-ins end on this wall)
 
 export function createParticles(sim, terrain, group, maxCap = 3200, wires = null) {
@@ -40,7 +41,7 @@ export function createParticles(sim, terrain, group, maxCap = 3200, wires = null
   }
   setPalette(false);
   const tmpCol = [0, 0, 0];
-  const timing = { spawnMs: 0, updateMs: 0, pts: 0, spawned: 0 }; // ms/frame (smoothed), path points, paths
+  const timing = { spawnMs: 0, updateMs: 0, pts: 0, spawned: 0, dropSegs: 0 }; // ms/frame (smoothed), path points, paths, slowed drop segments
   // kept for the renderer's call; blocked flows now stop at their CO leg (coLeg), not at CO coordinates
   function setCOs() {}
 
@@ -50,7 +51,16 @@ export function createParticles(sim, terrain, group, maxCap = 3200, wires = null
     const legs = f.legs;
     if (legs && legs.length && wires) {
       const nl = f.blocked ? Math.max(1, Math.min(legs.length, f.coLeg ?? legs.length)) : legs.length;
-      for (let k = 0; k < nl && !wp.full; k++) legToWorld(legs[k], wp, wires.poles, wires.network, terrain);
+      for (let k = 0; k < nl && !wp.full; k++) {
+        const n0 = wp.n;
+        legToWorld(legs[k], wp, wires.poles, wires.network, terrain);
+        // where one leg's wire ends and the next begins there may be no wire (a lead ends on the CO wall, the
+        // feeder starts inside the building; a cabinet at the kerb): that hop is not shown
+        if (n0 > 0 && wp.n > n0) {
+          const A = wp.a, a = (n0 - 1) * 4, b = n0 * 4;
+          if (Math.abs(A[b] - A[a]) + Math.abs(A[b + 1] - A[a + 1]) + Math.abs(A[b + 2] - A[a + 2]) > JOIN_GAP) A[b + 3] = F_HID;
+        }
+      }
       if (f.blocked) stopAtCO(legs[nl - 1]);
       return;
     }
@@ -114,7 +124,10 @@ export function createParticles(sim, terrain, group, maxCap = 3200, wires = null
         if (ex * ex + ey * ey + ez * ez < TOL2) continue;
       }
       // particles slow down along a drop (the last few metres to the house stay readable)
-      cum += Math.hypot(x - lx, y - ly, z - lz) * (fl === F_DROP ? DROP_SLOW : 1);
+      // (flags come back from a Float32Array: 0.9 reads as 0.89999998, so never compare with ===)
+      const slow = isFlag(fl, F_DROP);
+      if (slow) timing.dropSegs++;
+      cum += Math.hypot(x - lx, y - ly, z - lz) * (slow ? DROP_SLOW : 1);
       const q = o + m * STRIDE;
       pool[q] = x; pool[q + 1] = y; pool[q + 2] = z; pool[q + 3] = cum; pool[q + 4] = fl;
       lx = x; ly = y; lz = z; m++;
@@ -198,7 +211,7 @@ export function createParticles(sim, terrain, group, maxCap = 3200, wires = null
       // fade in/out at the ends; underground runs dim and a little smaller, hidden in the freeway conduit
       const fa = Math.min(1, d * 6, (total[i] - d) * 6 + (blocked[i] ? 1 : 0));
       const ug = fl < 0.75;
-      const vis = fl === F_HID ? 0 : ug ? 0.45 : 1;
+      const vis = isFlag(fl, F_HID) ? 0 : ug ? 0.45 : 1;
       cloud.set(i, x, y, z, col, size * sizeMul * (ug ? 0.8 : 1), shape, (0.25 + 0.75 * fa) * vis);
     }
     cloud.commit(live);
@@ -208,5 +221,7 @@ export function createParticles(sim, terrain, group, maxCap = 3200, wires = null
   }
 
   function clear() { live = 0; cloud.commit(0); }
-  return { update, setCOs, clear, cloud, timing, get live() { return live; } };
+  // the world polyline a flow's particle would ride (x, y, z, flag per point), for tests and debugging
+  function pathOf(f) { build(f); return { a: wp.a.slice(0, wp.n * 4), n: wp.n }; }
+  return { update, setCOs, clear, cloud, timing, pathOf, get live() { return live; } };
 }
