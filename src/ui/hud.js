@@ -82,6 +82,7 @@ export function createHud(ui) {
     if (sunMoon._day !== day) { sunMoon._day = day; sunMoon.replaceChildren(icon(day ? 'sun' : 'moon')); }
     setText(era, s.era);
     for (const b of speedBtns) b.classList.toggle('on', s.paused ? b.sp === 0 : b.sp === s.speed);
+    if (speed._over !== !!s.over) { speed._over = !!s.over; for (const b of speedBtns) b.disabled = !!s.over; } // a finished game: no clock to run
     autoBadge.hidden = !(s.paused && ui.autoPaused && !s.over);
     setText(cCash.v, money(s.cash)); setTone(cCash.v, s.cash < 0 ? 'bad' : '');
     setText(cNet.v, signedMoney(s.netMo)); setTone(cNet.v, s.netMo > 0 ? 'good' : s.netMo < 0 ? 'bad' : '');

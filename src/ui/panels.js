@@ -9,8 +9,9 @@ const TITLES = { company: 'Company', rules: 'VP of Network Architecture', report
 export function createPanels(ui) {
   const title = h('h2.sheet-title');
   const body = h('div.panel-body.sheet-body');
+  const closeBtn = h('button.icon-btn', { tip: 'Close (Esc)', 'aria-label': 'Close', onclick: () => close() }, icon('close'));
   const el = h('section.sheet.panel', { role: 'dialog', 'aria-label': 'Panel' },
-    h('div.panel-head', title, h('button.icon-btn', { tip: 'Close (Esc)', 'aria-label': 'Close', onclick: () => close() }, icon('close'))), body);
+    h('div.panel-head', title, closeBtn), body);
   el.hidden = true;
   ui.layer.appendChild(el);
   let id = null, view = null, t = 0;
@@ -24,10 +25,17 @@ export function createPanels(ui) {
     body.scrollTop = 0;
     el.hidden = false;
     if (view.update) view.update();
+    if (ui.panelChanged) ui.panelChanged();
   }
-  function close() { id = null; view = null; el.hidden = true; body.replaceChildren(); }
+  // the one way a sheet closes (X, Esc, HUD button, menus, new game): the UI is told every time
+  function close() {
+    const was = id;
+    id = null; view = null; el.hidden = true; body.replaceChildren();
+    if (was && ui.panelChanged) ui.panelChanged();
+  }
   return {
     el, open, close,
+    focus() { if (!el.hidden) closeBtn.focus({ preventScroll: true }); },
     get id() { return id; },
     toggle(pid) { if (id === pid) close(); else open(pid); },
     refresh() { if (view && view.update) view.update(); },

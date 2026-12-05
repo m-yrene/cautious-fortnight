@@ -63,7 +63,7 @@ export function installShell(api) {
   const gameLive = () => !!sim.state && !titleOpen();
   // speed and pause go through the same UI call as the standard buttons, and not while a required
   // decision card, a confirm box or a god-mode fast-forward holds the game
-  const canControl = () => gameLive() && !(U.blocked && U.blocked());
+  const canControl = () => gameLive() && !sim.state.over && !(U.blocked && U.blocked());
   // on the title screen there is no game to save or leave: New Game just points at the title's button
   const toTitleNew = () => { setHidden(false); const b = [...document.querySelectorAll('.pl-ui .title .btn-primary')][0]; if (b) b.focus(); };
   const newGame = () => titleOpen() ? toTitleNew() : msgBox({
@@ -129,7 +129,7 @@ export function installShell(api) {
   const panel = id => () => {
     setHidden(false);
     if (titleOpen()) { if (id === 'help') [...document.querySelectorAll('.pl-ui .title button')].find(b => /how to play/i.test(b.textContent))?.click(); return; }
-    if (U.panelId !== id) U.togglePanel(id);
+    U.openPanel(id); // opens it, or keeps it open (never toggles it shut)
   };
   // the standard toolbar's tools (same call as its buttons and hotkeys)
   const useTool = id => () => { setHidden(false); if (!titleOpen() && U.tools) U.tools.setTool(id, true); };
