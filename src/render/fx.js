@@ -46,14 +46,31 @@ export function createFX(sim, U, terrain, group, getHeight) {
 
   const seen = new Set();
   let shakeCb = null;
+  // one quake: one ring, one echo ring half a second later, one camera shake.
+  // A ring is free only at t === -1 (an echo waiting to start has -1 < t < 0 and is taken).
   function quake(d) {
-    const r = rings.find(q => q.t < 0) || rings[0];
+    const r = rings.find(q => q.t === -1) || rings[0];
     r.t = 0; r.r = (d.r || 20) * 1.4; r.x = d.x + 0.5; r.z = d.y + 0.5; r.m.visible = true;
-    const r2 = rings.find(q => q.t < 0);
-    if (r2) { r2.t = -0.5; r2.r = r.r * 0.8; r2.x = r.x; r2.z = r.z; }
+    const r2 = rings.find(q => q.t === -1);
+    if (r2) { r2.t = -0.5; r2.r = r.r * 0.8; r2.x = r.x; r2.z = r.z; r2.m.visible = false; }
     if (shakeCb) shakeCb(Math.min(1.5, 0.35 + ((d.mag || 6) - 5) * 0.45));
   }
-  const offDisaster = sim.on('disaster', (d) => { if (d && d.kind === 'quake') { seen.add('quake:' + d.start); quake(d); } });
+  // Each quake is played once, keyed by its G.disasters entry (kind:start). The 'disaster' event payload
+  // has no `start`, so the event is matched to its state entry (same epicentre, newest first); the
+  // per-frame scan of G.disasters in update() covers quakes that arrive without an event (a loaded save).
+  const quakeKey = (d) => 'quake:' + d.start + ':' + d.x + ':' + d.y;
+  function onDisaster(d) {
+    if (!d || d.kind !== 'quake') return;
+    const list = sim.state.disasters || [];
+    let e = null;
+    for (let i = list.length - 1; i >= 0; i--) { const q = list[i]; if (q.kind === 'quake' && q.x === d.x && q.y === d.y) { e = q; break; } }
+    const key = e ? quakeKey(e) : 'quake:ev:' + d.x + ',' + d.y + ',' + sim.state.time.year;
+    if (seen.has(key)) return;
+    seen.add(key); quake(e || d);
+  }
+  const offDisaster = sim.on('disaster', onDisaster);
+  // another game in the same world (a save of the same map): forget what was played, stop the rings
+  const offLoaded = sim.on('loaded', () => { seen.clear(); fireSpots.clear(); for (const r of rings) { r.t = -1; r.m.visible = false; } });
 
   // ---- markers ----
   const RED = srgb(0xff4040), BLUE = srgb(0x4fa3ff), ORANGE = srgb(0xff9a3c), REDDOT = srgb(0xd53030);
@@ -137,7 +154,7 @@ export function createFX(sim, U, terrain, group, getHeight) {
       const d = active[di];
       if (!(d.until > year)) continue;
       const key = d.kind + ':' + d.start;
-      if (d.kind === 'quake' && !seen.has(key)) { seen.add(key); quake(d); }
+      if (d.kind === 'quake' && !seen.has(quakeKey(d))) { seen.add(quakeKey(d)); quake(d); }
       if (d.kind === 'fire') {
         fires++;
         const s = spotsFor(d);
@@ -226,6 +243,7 @@ export function createFX(sim, U, terrain, group, getHeight) {
   // world rebuild / renderer teardown: drop the sim subscription (it would keep this world alive) and GPU objects
   function dispose() {
     if (typeof offDisaster === 'function') offDisaster();
+    if (typeof offLoaded === 'function') offLoaded();
     shakeCb = null;
     for (const pc of [markers, glow, smoke, lamps]) { group.remove(pc.obj); pc.geo.dispose(); pc.mat.dispose(); }
     for (const r of rings) { group.remove(r.m); r.m.material.dispose(); }
