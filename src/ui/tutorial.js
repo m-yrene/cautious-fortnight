@@ -44,6 +44,9 @@ export function createTutorial(ui) {
   const flags = () => (sim.state.flags = sim.state.flags || {});
   const save = () => { flags().tutorial = T; };
   const target = () => (T && T.target != null && sim.bById ? sim.bById.get(T.target) : null);
+  // a home the player can still wire (not one a crew, the auto-wiring rule or fiber already served)
+  const open = b => !!b && !b.wired && !b.fiber;
+  let tPick = 0;
   const btn = (label, fn, cls = '') => h('button.btn.btn-small' + cls, { onclick: fn }, label);
   const skipBtn = (label = 'Skip tutorial') => btn(label, () => skip(), '.btn-ghost');
 
@@ -103,14 +106,19 @@ export function createTutorial(ui) {
     const who = b ? (b.biz ? 'this business' : 'this house') : 'a house';
     if (step === 'intro') {
       setText(title, 'Wiring a home');
-      setText(text, 'Every home needs a wire from your Central Office: street cable on the poles, then a drop to the house. The old town is already wired, but a few new homes at the edge of town are waiting for their first drop. You plan the job; a line crew installs it.');
+      setText(text, `Every home needs a wire from your Central Office: street cable on the poles, then a drop to the house. ${open(b) ? 'The old town is already wired, but a few new homes at the edge of town are waiting for their first drop.' : 'Right now every home in town has one; new homes will need theirs as the town grows.'} You plan the job; a line crew installs it.`);
       btns.append(btn('Show me', () => go('tool'), '.btn-primary'), skipBtn());
-      if (b) lookAt(b.x, b.y);
+      if (open(b)) lookAt(b.x, b.y);
     } else if (step === 'tool') {
       setText(title, 'Pick the Wire Homes tool');
       text.replaceChildren('Choose ', h('b', { text: 'Wire Homes' }), ' in the Cable group of the toolbar (or press ', h('kbd', { text: 'L' }), ').');
       btns.append(skipBtn());
       setGlow('wire');
+    } else if (step === 'click' && !open(b)) {
+      // nothing to practise on: every home is wired (a late replay, or the auto-wiring rule got there first)
+      setText(title, 'No home is waiting');
+      setText(text, 'Every home in town already has its drop, so there is nothing to wire right now. When new homes go up, pick Wire Homes and click one (or drag along its street): the cursor tip shows the price before you commit.');
+      btns.append(btn('Next', () => go('choice'), '.btn-primary'), skipBtn());
     } else if (step === 'click') {
       setText(title, 'Click the house');
       text.replaceChildren(`Click ${who} under the ring. The cursor tip shows the price before you commit: street cable from the nearest point of your network, plus the drop.`);
@@ -164,9 +172,11 @@ export function createTutorial(ui) {
   }
 
   // ---------- events ----------
-  // only the player's own actions count: a god-mode fast-forward's autopilot also acts through sim.act
+  // only the player's own actions count: a god-mode fast-forward's autopilot also acts through sim.act,
+  // and so do the auto-wiring rule's jobs (args.auto / args.quiet: ordered by the sim, not the player)
   sim.on('acted', ({ name, args, r }) => {
     if (!T || ui.busy || (name !== 'wire' && name !== 'wireRoute') || !r || !r.ok) return;
+    if (args && (args.auto || args.quiet)) return;
     if (T.step === 'intro' || T.step === 'tool' || T.step === 'click') {
       // accept any wiring job; follow the home we pointed at if it is in it
       const homes = (sim.state.projects.find(p => p.id === r.id) || {}).homes || (args.ids || []);
@@ -192,14 +202,19 @@ export function createTutorial(ui) {
     const blocked = ui.blocked();
     el.hidden = blocked;
     el.classList.toggle('shift', !!ui.panelId);
-    if (built !== T.step) { built = T.step; render(); }
     const step = T.step;
+    // the home we pointed at is gone or already wired: point at another one (looked for once a second)
+    if ((step === 'intro' || step === 'tool' || step === 'click') && !open(target())) {
+      const now = performance.now();
+      if (now - tPick > 1000) { tPick = now; const t = sim.tutorialTarget(); const id = t ? t.id : null; if (id !== T.target && (id != null || T.target != null)) { T.target = id; save(); built = null; } }
+    }
+    const key = step + (step === 'click' && !open(target()) ? ':none' : '');
+    if (built !== key) { built = key; render(); }
     // advance on tool choice
     const curTool = ui.tools && ui.tools.tool ? ui.tools.tool.id : null;
     if (step === 'tool' && curTool === 'wire') go('click');
     if ((step === 'click' || step === 'drag') && glowBtn && curTool === 'wire') setGlow(null);
     if ((step === 'click' || step === 'drag') && !glowBtn && curTool !== 'wire') setGlow('wire');
-    if (step === 'click' && !target()) { const t = sim.tutorialTarget(); if (t) T.target = t.id; }
     // ring over the target house
     const b = (step === 'intro' || step === 'tool' || step === 'click') ? target() : null;
     if (b && !blocked && !b.wired) {
@@ -243,13 +258,14 @@ export function createTutorial(ui) {
       T = { step: 'intro', target: pickTarget(), job: null };
       save(); built = null;
       pause();
-      if (ui.panelId) ui.togglePanel(ui.panelId);
+      tPick = 0;
+      ui.closePanel();
     },
     // after load: pick up an unfinished tutorial (string values = done / skipped / never)
     resume() {
       const f = sim.state.flags && sim.state.flags.tutorial;
       T = f && typeof f === 'object' && STEPS.includes(f.step) ? f : null;
-      built = null;
+      built = null; tPick = 0;
       if (!T) { el.hidden = true; ring.hidden = true; setGlow(null); }
     },
     hide() { T = null; built = null; el.hidden = true; ring.hidden = true; setGlow(null); },
