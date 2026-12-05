@@ -60,6 +60,7 @@ export function createRenderer(canvas, sim) {
     world = { group, terrain, buildings, trees, network, particles, fx, overlays, poles, crews, heightOf, map: sim.map };
     crews.setFocus(crewFocus);
     last.b = last.n = last.l = -1; last.unlocked = '';
+    applyLayer(); // a rebuilt world (new game / load) keeps the layer that is up
     quality = null;
     const co = sim.state.nodes.find(n => n.type === 'co');
     camCtl.snapTo(co ? co.x + 1 : 80, co ? co.y + 1 : 80);
@@ -111,8 +112,12 @@ export function createRenderer(canvas, sim) {
     id = id || 'none';
     if (id === layer) return;
     layer = id;
-    if (!world) return;
+    applyLayer();
+  }
+  // everything that depends on the current layer, on the current world (also after a world rebuild)
+  function applyLayer() {
     U.uDesat.value = layer === 'none' ? 0 : 1;
+    if (!world) return;
     world.terrain.hazardMesh.visible = layer === 'hazard';
     world.buildings.updateLayer(layer);
     world.network.setLayer(layer);
