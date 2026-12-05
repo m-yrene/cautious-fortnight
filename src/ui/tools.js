@@ -1,13 +1,16 @@
 // Left toolbar (from sim.buildMenu()) and the canvas tool interactions.
 import { h, icon, setText, money, syncList } from './dom.js';
 import { snapPath } from '../sim/util.js';
+import { createRouteCard, createTractChooser } from './toolcards.js';
 
-const ICONS = { inspect: 'inspect', wire: 'wire', co: 'co', sai: 'sai', dlc: 'dlc', fttn: 'fttn', fdh: 'fdh', link: 'link', rect: 'rect', b_fttp: 'fttp', b_fttn: 'fttn', b_dlc: 'b_dlc', b_ug: 'ug', b_coils: 'coils', b_batt: 'batt', b_ont: 'ont', b_usf: 'usf', demolish: 'demolish' };
+const ICONS = { inspect: 'inspect', wire: 'wire', co: 'co', sai: 'sai', dlc: 'dlc', fttn: 'fttn', fdh: 'fdh', link: 'link', rect: 'rect', route: 'route', tract: 'tract', b_fttp: 'fttp', b_fttn: 'fttn', b_dlc: 'b_dlc', b_ug: 'ug', b_coils: 'coils', b_batt: 'batt', b_ont: 'ont', b_usf: 'usf', demolish: 'demolish' };
 const GROUPS = ['Select', 'Build', 'Cable', 'Brush', 'Edit'];
-const KEYS = { inspect: 'I', wire: 'L' };
+const KEYS = { inspect: 'I', wire: 'L', route: 'K' };
 const SHORT = { sai: 'Cross-Connect', dlc: 'Loop Carrier (DLC)', fttn: 'FTTN Node', fdh: 'Fiber Hub (PON)' };
 const footOf = n => n && n.type === 'co' ? 2 : 1;
 const centerOf = n => { const f = footOf(n); return [Math.round(n.x + f / 2 - 0.5), Math.round(n.y + f / 2 - 0.5)]; };
+const inRect = (r, x, y) => !!r && x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+const AREA_HINT = 'Select a CO or cabinet first (click one), then click the blocks of homes to add to its service area.';
 const normRect = (a, b) => ({ x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) });
 
 export function createTools(ui) {
@@ -55,25 +58,36 @@ export function createTools(ui) {
   const tipEl = h('div.cursor-tip'); tipEl.hidden = true; ui.root.appendChild(tipEl);
   const tipTitle = h('div.ct-title'), tipCost = h('div.ct-cost'), tipMsg = h('div.ct-msg');
   tipEl.append(tipTitle, tipCost, tipMsg);
+  const routeCard = createRouteCard(ui, {
+    build: () => routeBuild(), undo: () => routeUndo(), clear: () => { if (st.rt) { st.rt = null; R('setPreview', null); routeCard.show(null, 0); } },
+    close: () => setTool('inspect'),
+  });
+  const chooser = createTractChooser(ui);
 
-  function setTool(item) {
+  // keep: select the tool even if it is already active (a toolbar click on the active tool toggles it off)
+  function setTool(item, keep) {
     if (typeof item === 'string') item = menu.find(m => m.id === item) || sim.buildMenu().find(m => m.id === item);
     if (!item) return;
+    if (tool && tool.id === item.id && keep) { if (tool.tool === 'rect' && !rectTarget()) ui.toast('Select a CO or cabinet first, then drag its new serving area.', 'info'); if (tool.tool === 'tract' && !rectTarget()) ui.toast(AREA_HINT, 'info'); return; }
     if (tool && tool.id === item.id && item.id !== 'inspect') item = menu.find(m => m.id === 'inspect');
     tool = item; st = {};
+    chooser.close();
+    if (tool.tool === 'route') routeCard.show(null, 0); else routeCard.hide();
     R('setPreview', null);
     R('setToolActive', tool.tool !== 'inspect');
     tipEl.hidden = true;
     document.body.dataset.tool = tool.tool;
     if (tool.tool === 'rect' && !rectTarget()) ui.toast('Select a CO or cabinet first, then drag its new serving area.', 'info');
+    if (tool.tool === 'tract' && !rectTarget()) ui.toast(AREA_HINT, 'info');
     for (const [, b] of buttonsEls()) b.classList.toggle('on', b._id === tool.id);
     mouse.dirty = true;
   }
   function* buttonsEls() { for (const g of GROUPS) for (const b of groups[g].children) yield [b._id, b]; }
   function cancel() {
     // Esc: first cancel an in-progress gesture, then drop the tool. Returns true if it did something.
+    if (chooser.isOpen) { chooser.close(); return true; }
     if (!tool || tool.tool === 'inspect') return false;
-    if ((tool.tool === 'link' && st.a) || st.drag || st.wd) { st = {}; R('setPreview', null); mouse.dirty = true; return true; }
+    if ((tool.tool === 'link' && st.a) || st.drag || st.wd || (st.rt && (st.rt.wps.length || st.rt.down))) { st = {}; R('setPreview', null); if (tool.tool === 'route') routeCard.show(null, 0); mouse.dirty = true; return true; }
     setTool('inspect');
     return true;
   }
@@ -103,7 +117,14 @@ export function createTools(ui) {
     const node = resolve(p.node, 'node') || (at && at.node) || null;
     const building = resolve(p.building, 'building') || (at && at.building) || null;
     const link = resolve(p.link, 'link') || (at && at.links && at.links[0]) || null;
-    return { x, y, node, building, link };
+    return { x, y, node, building, link, crew: p.crew != null ? p.crew : null };
+  }
+  // the crew truck under the cursor (renderer.pick's `crew`, or renderer.pickCrew), else null
+  function crewAt(cx, cy) {
+    let slot = null;
+    try { slot = renderer.pickCrew ? renderer.pickCrew(cx, cy) : null; } catch (e) { slot = null; }
+    if (slot == null) { try { const p = renderer.pick ? renderer.pick(cx, cy) : null; slot = p && p.crew != null ? p.crew : null; } catch (e) { slot = null; } }
+    return slot != null ? slot : null;
   }
 
   // ---------- mouse ----------
@@ -114,7 +135,15 @@ export function createTools(ui) {
   canvas.addEventListener('pointerdown', e => {
     if (ui.blocked()) return;
     mouse.down = { x: e.clientX, y: e.clientY, b: e.button, t: performance.now() };
+    if (chooser.isOpen && e.button === 0) { chooser.close(); mouse.down = null; return; } // that click only closes the card
     if (e.button !== 0 || !tool) return;
+    if (tool.tool === 'route') {
+      const p = pick(e.clientX, e.clientY);
+      if (!p) return;
+      rt().down = { cx: e.clientX, cy: e.clientY, w: wpOf(p), dragging: false };
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      return;
+    }
     if (tool.tool === 'wire') {
       // press: maybe a click on a home, maybe the start of a drag along a street (decided on move)
       const p = pick(e.clientX, e.clientY);
@@ -137,20 +166,28 @@ export function createTools(ui) {
   });
   canvas.addEventListener('pointerup', e => {
     const d = mouse.down; mouse.down = null;
-    if (!d || ui.blocked()) return;
+    if (!d) return;
+    if (ui.blocked()) { dropGesture(); return; }
     const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
     if (d.b === 2) { if (moved < 5 && tool && tool.tool === 'link' && st.a) { st = {}; R('setPreview', null); ui.toast('Cable cancelled', 'info'); } return; }
     if (d.b !== 0 || !tool) return;
     if (tool.tool === 'wire' && st.wd) { finishWire(e.clientX, e.clientY); return; }
+    if (tool.tool === 'route' && st.rt && st.rt.down) { routeUp(e.clientX, e.clientY); return; }
     if (st.drag) { finishDrag(); return; }
     if (moved > 5) return; // that was a camera drag
     click(e.clientX, e.clientY);
   });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
+  // double-click finishes a route (its two clicks only added the same point once)
+  canvas.addEventListener('dblclick', e => { if (tool && tool.tool === 'route' && !ui.blocked() && st.rt && st.rt.wps.length) { e.preventDefault(); routeBuild(); } });
 
   function click(cx, cy) {
-    const p = pick(cx, cy);
     const t = tool.tool;
+    if (t === 'inspect') {
+      const slot = crewAt(cx, cy);
+      if (slot != null) { ui.select({ type: 'crew', id: slot }); return; }
+    }
+    const p = pick(cx, cy);
     if (t === 'inspect') {
       if (!p) return;
       if (p.node) ui.select({ type: 'node', id: p.node.id });
@@ -161,13 +198,25 @@ export function createTools(ui) {
     }
     if (!p) return;
     if (t === 'place') {
+      const hint = st.hint;
+      if (hint && !inRect(hint.rect, p.x, p.y)) { ui.toast(`Place the cabinet inside the highlighted tract (${hint.tract}).`, 'warn'); return; }
       const args = { ...(tool.args || {}), x: p.x, y: p.y };
       const r = sim.act(tool.action, args);
       ui.result(r, r.cost);
-      if (r.ok) { refreshMenu(); if (r.id != null) ui.select({ type: 'node', id: r.id }); }
+      if (r.ok) {
+        refreshMenu();
+        if (hint && r.id != null) {
+          // the cabinet was placed for this tract: give it the tract if its loops reach
+          const e = sim.estimate('addTract', { id: r.id, tract: hint.tract });
+          if (e.ok) { const r2 = sim.act('addTract', { id: r.id, tract: hint.tract }); if (r2.ok) ui.toast(r2.msg, 'ok'); }
+          setTool('inspect');
+        }
+        if (r.id != null) ui.select({ type: 'node', id: r.id });
+      }
       st.key = null; mouse.dirty = true;
       return;
     }
+    if (t === 'tract') return tractClick(p, cx, cy);
     if (t === 'link') return linkClick(p);
     if (t === 'demolish') {
       const target = p.node || p.link;
@@ -257,6 +306,141 @@ export function createTools(ui) {
     if (r.ok) ui.refreshInspector(true);
   }
 
+  // ---------- route cable tool (hand-drawn street cable, N4) ----------
+  // Waypoints are clicked or dragged along the streets; the sim joins them by the shortest street path
+  // (sim.estimate('wireRoute')) and the card shows its cable, cost and every home's loop to the switch.
+  const rt = () => st.rt || (st.rt = { wps: [], est: null, key: '', t: 0, pending: false, down: null });
+  // a clicked CO / cabinet starts at the street tile its cable leaves from
+  function wpOf(p) {
+    if (p.node && (p.node.type === 'co' || p.node.type === 'cab')) {
+      let a = null;
+      try { a = sim.nodeAccess ? sim.nodeAccess(p.node.id) : null; } catch (e) { a = null; }
+      if (a) return [a[0], a[1]];
+    }
+    return [p.x, p.y];
+  }
+  // add a waypoint; a point straight on from the last two replaces the middle one
+  function wpAdd(w) {
+    const W = rt().wps, n = W.length, a = W[n - 1];
+    if (a && a[0] === w[0] && a[1] === w[1]) return false;
+    if (n >= 2) {
+      const o = W[n - 2], dx1 = a[0] - o[0], dy1 = a[1] - o[1], dx2 = w[0] - a[0], dy2 = w[1] - a[1];
+      if (dx1 * dy2 - dy1 * dx2 === 0 && dx1 * dx2 + dy1 * dy2 > 0) { W[n - 1] = w; return true; }
+    }
+    W.push(w);
+    return true;
+  }
+  function onStreet(x, y) {
+    const M = sim.map;
+    if (!M || !M.inb(x, y)) return false;
+    const r = M.road[M.idx(x, y)];
+    return r === 1 || r === 2;
+  }
+  function routeUp(cx, cy) {
+    const r = rt(), d = r.down;
+    r.down = null;
+    if (!d) return;
+    if (d.dragging) { const p = pick(cx, cy); if (p && onStreet(p.x, p.y)) wpAdd([p.x, p.y]); }
+    else wpAdd(d.w);
+    routeEstimate(true);
+  }
+  function routeUndo() {
+    const r = st.rt;
+    if (!r || !r.wps.length) return false;
+    r.wps.pop();
+    routeEstimate(true);
+    return true;
+  }
+  // estimate the committed waypoints: when they changed, at most every 80 ms while dragging
+  function routeEstimate(force) {
+    const r = rt();
+    const key = JSON.stringify(r.wps);
+    if (r.key === key && !force) return;
+    const now = performance.now();
+    if (!force && now - r.t < 80) { r.pending = true; return; }
+    r.key = key; r.t = now; r.pending = false;
+    r.est = r.wps.length ? sim.estimate('wireRoute', { route: r.wps }) : null;
+    const e = r.est;
+    if (!e) { R('setPreview', null); routeCard.show(null, 0); return; }
+    const path = e.path && e.path.length ? e.path : r.wps;
+    const prev = { ok: !!e.ok, label: e.ok ? money(e.cost) : '' };
+    if (path.length > 1) prev.path = path;
+    else prev.point = { x: path[0][0], y: path[0][1], foot: 1 };
+    if (e.ok || (e.tiles && e.tiles.length) || (e.homes && e.homes.length)) prev.wire = { tiles: e.tiles || [], homes: e.homes || [] };
+    R('setPreview', prev);
+    routeCard.show(e, r.wps.length);
+  }
+  function routeBuild() {
+    const r = st.rt;
+    if (!r || !r.wps.length) { ui.toast('Click your street cable, a CO or a cabinet to start a route.', 'info'); return false; }
+    const res = sim.act('wireRoute', { route: r.wps });
+    if (!res.ok) { ui.toast(res.msg || 'Can\'t build this route', 'bad', 5000); routeEstimate(true); return true; }
+    ui.result(res, res.cost);
+    st.rt = null;
+    R('setPreview', null);
+    routeCard.show(null, 0);
+    ui.refreshInspector(true);
+    mouse.dirty = true;
+    return true;
+  }
+
+  // ---------- service area tool (tracts, N6) ----------
+  function tractClick(p, cx, cy) {
+    if (p.node && (p.node.type === 'co' || p.node.type === 'cab') && (!rectTarget() || rectTarget().id !== p.node.id)) {
+      ui.select({ type: 'node', id: p.node.id }); st.key = null; mouse.dirty = true; return;
+    }
+    const n = rectTarget();
+    if (!n) { ui.toast(AREA_HINT, 'warn'); return; }
+    const tr = sim.tractAt ? sim.tractAt(p.x, p.y) : null;
+    if (!tr) { ui.toast('Arterials and the freeway belong to no tract: click a block of homes.', 'info'); return; }
+    if ((n.tracts || []).includes(tr.id)) {
+      const e = sim.estimate('removeTract', { id: n.id, tract: tr.id });
+      ui.confirm(`Drop tract ${tr.id} from ${n.name}?`, e.msg || 'Its homes will need another serving site.', 'Remove', () => {
+        ui.result(sim.act('removeTract', { id: n.id, tract: tr.id }));
+        st.key = null; mouse.dirty = true; ui.refreshInspector(true);
+      });
+      return;
+    }
+    const est = sim.estimate('addTract', { id: n.id, tract: tr.id });
+    if (est.ok) {
+      const r = sim.act('addTract', { id: n.id, tract: tr.id });
+      ui.result(r, r.cost);
+    } else if (est.options && est.options.length) {
+      chooser.open(est, n, cx, cy, o => tractOption(o, n, tr.id));
+    } else ui.toast(est.msg || 'Can\'t add that tract', 'warn');
+    st.key = null; mouse.dirty = true;
+    ui.refreshInspector(true);
+  }
+  // run the option chosen on the chooser card
+  function tractOption(o, n, tid) {
+    if (o.kind === 'cabinetHand' || (o.tool && !o.action)) {
+      const kind = o.cabinet || 'dlc';
+      const item = menu.find(m => m.id === kind);
+      if (!item || !item.unlocked) { ui.toast(`${item ? item.label : 'That cabinet'} is not available yet${item && item.why ? ': ' + item.why : ''}.`, 'warn'); return; }
+      let info = null;
+      try { info = sim.tractInfo(o.tract != null ? o.tract : tid); } catch (e) { info = null; }
+      setTool(item, true);
+      if (info) {
+        st.hint = { tract: info.id, rect: info.rect, nodeId: n.id };
+        ui.focus((info.rect.x0 + info.rect.x1) / 2, (info.rect.y0 + info.rect.y1) / 2);
+      }
+      ui.toast(`Place the ${item.label} inside the highlighted tract. Esc cancels.`, 'info', 5000);
+      return;
+    }
+    const r = sim.act(o.action, o.args);
+    if (!r.ok) { ui.toast(r.msg || 'Can\'t do that', 'bad'); return; }
+    if (o.action === 'addTract') ui.result(r, r.cost || o.cost);
+    else {
+      // an upgrade was ordered: add the tract now if it already reaches (instant builds), else later
+      const e2 = sim.estimate('addTract', { id: n.id, tract: tid });
+      if (e2.ok) { const r2 = sim.act('addTract', { id: n.id, tract: tid }); ui.toast(`${o.label.replace(/ \(.*$/, '').replace(/\. .*$/, '')}: ${(r.msg || 'ordered').toLowerCase()} · ${r2.msg || ''}`, r2.ok ? 'ok' : 'warn', 5000); }
+      else ui.toast(`${o.label.replace(/ \(.*$/, '').replace(/\. .*$/, '')}: ${(r.msg || 'ordered').toLowerCase()}${o.cost ? ' · ' + money(o.cost) : ''}. When the crew is done, click the tract again to add it.`, 'ok', 6500);
+    }
+    refreshMenu();
+    st.key = null; mouse.dirty = true;
+    ui.refreshInspector(true);
+  }
+
   function finishDrag() {
     const d = st.drag; st.drag = null;
     const rect = normRect(d.a, d.b);
@@ -279,6 +463,18 @@ export function createTools(ui) {
     return tool.action === 'usfBid' ? sim.estimate('usfBid', { rect }) : sim.estimate('brush', { rect, order: tool.args.order });
   }
 
+  // A modal (alert card, confirm, fast-forward) opened mid-gesture: drop the wire/brush/rect drag so
+  // no phantom drag keeps following the cursor afterwards. The two-click cable tool keeps its start.
+  function dropGesture() {
+    mouse.down = null;
+    if (st.rt && st.rt.down) { st.rt.down = null; mouse.dirty = true; }
+    if (!st.drag && !st.wd) return;
+    st.drag = null; st.wd = null; st.key = null; st.wKey = null; st.est = null; st.wPending = false;
+    R('setPreview', null);
+    tipEl.hidden = true;
+    mouse.dirty = true;
+  }
+
   // ---------- hover / preview (once per frame at most) ----------
   function showTip(title, est, extra) {
     tipEl.hidden = false;
@@ -295,19 +491,60 @@ export function createTools(ui) {
     tipEl.style.transform = `translate(${x}px, ${y}px)`;
   }
   function hover() {
-    if (!tool || !mouse.over || ui.blocked()) { tipEl.hidden = true; return; }
+    if (!tool || !mouse.over || ui.blocked() || chooser.isOpen) { tipEl.hidden = true; return; }
     const t = tool.tool;
     if (t === 'inspect') { tipEl.hidden = true; return; }
     const p = pick(mouse.x, mouse.y);
-    if (!p) { tipEl.hidden = true; if (!st.drag) R('setPreview', null); return; }
+    if (!p) { tipEl.hidden = true; if (!st.drag && !(st.rt && st.rt.wps.length)) R('setPreview', null); return; }
+    if (t === 'route') {
+      const r = rt(), d = r.down;
+      if (d && !d.dragging && Math.hypot(mouse.x - d.cx, mouse.y - d.cy) > 6) { d.dragging = true; wpAdd(d.w); }
+      if (d && d.dragging && onStreet(p.x, p.y)) wpAdd([p.x, p.y]);
+      if (r.wps.length) routeEstimate(false);
+      else {
+        const w = wpOf(p);
+        R('setPreview', { point: { x: p.node ? p.node.x : w[0], y: p.node ? p.node.y : w[1], foot: p.node ? footOf(p.node) : 1 }, ok: true });
+      }
+      const e = r.est;
+      showTip(r.wps.length && e && e.ok ? `Route: ${e.homes.length} home${e.homes.length === 1 ? '' : 's'}` : 'Route Cable', null,
+        d && d.dragging ? 'Drag along the streets · release to stop' : r.wps.length ? 'Click to add a point · Enter or double-click builds · Backspace undoes' : 'Click your street cable, a CO or a cabinet to start');
+      return;
+    }
+    if (t === 'tract') {
+      const n = rectTarget();
+      const tr = sim.tractAt ? sim.tractAt(p.x, p.y) : null;
+      const key = (n ? n.id : '-') + ':' + (tr ? tr.id : -1) + ':' + (n && n.tracts ? n.tracts.join(',') : '') + ':' + (p.node ? p.node.id : '');
+      if (st.key !== key) {
+        st.key = key;
+        st.trMode = null; st.est = null;
+        if (p.node && (p.node.type === 'co' || p.node.type === 'cab') && (!n || n.id !== p.node.id)) st.trMode = 'select';
+        else if (n && tr && (n.tracts || []).includes(tr.id)) { st.trMode = 'remove'; st.est = sim.estimate('removeTract', { id: n.id, tract: tr.id }); }
+        else if (n && tr) { st.trMode = 'add'; st.est = sim.estimate('addTract', { id: n.id, tract: tr.id }); }
+        const rect = tr ? ((st.est && st.est.tract && st.est.tract.rect) || { x0: tr.x0, y0: tr.y0, x1: tr.x1, y1: tr.y1 }) : null;
+        if (st.trMode === 'select') R('setPreview', { point: { x: p.node.x, y: p.node.y, foot: footOf(p.node) }, ok: true });
+        else R('setPreview', rect && n ? { rect, ok: st.trMode === 'add' ? !!(st.est && st.est.ok) : st.trMode !== 'remove' } : null);
+      }
+      const e = st.est, ti = e && e.tract;
+      const facts = ti ? `${ti.homes} building${ti.homes === 1 ? '' : 's'} · ${ti.units} units\nWorst loop ${(ti.worstKft || 0).toFixed(1)} kft · reach ${ti.reachKft} kft${ti.coiled ? ' (with coils)' : ''}` : '';
+      if (st.trMode === 'select') showTip(`Select ${p.node.name}`, null, 'Click to extend this site\'s service area');
+      else if (!n) showTip('Service Area', { ok: false }, AREA_HINT);
+      else if (!tr) showTip('Service Area', null, 'Arterials and the freeway belong to no tract: point at a block of homes');
+      else if (st.trMode === 'remove') showTip(`Tract ${tr.id} · served by ${n.name}`, { ok: false, msg: 'Click to drop it from the service area' });
+      else if (e && e.ok) showTip(`Add tract ${tr.id} to ${n.name}`, { ok: true, cost: e.cost, msg: `${facts}\nClick to add it` });
+      else if (e && e.options && e.options.length) showTip(`Tract ${tr.id}: beyond reach`, { ok: false, msg: `${e.msg}\n${facts}\nClick for options: ${e.options.map(o => o.kind === 'power' ? 'more loop power' : o.kind === 'coils' ? 'load coils' : o.kind === 'cabinet' ? 'auto cabinet' : 'place a cabinet').join(' · ')}` });
+      else showTip(`Tract ${tr.id}`, { ok: true, msg: `${(e && e.msg) || ''}${facts ? '\n' + facts : ''}` });
+      return;
+    }
     if (t === 'place') {
       const key = p.x + ',' + p.y;
       if (st.key !== key) {
         st.key = key;
         st.est = sim.estimate(tool.action, { ...(tool.args || {}), x: p.x, y: p.y });
-        R('setPreview', { point: { x: p.x, y: p.y, foot: tool.foot || (tool.id === 'co' ? 2 : 1) }, rect: st.est.rect || null, ok: !!st.est.ok, label: tool.label });
+        const inHint = !st.hint || inRect(st.hint.rect, p.x, p.y);
+        R('setPreview', { point: { x: p.x, y: p.y, foot: tool.foot || (tool.id === 'co' ? 2 : 1) }, rect: st.hint ? st.hint.rect : st.est.rect || null, ok: !!st.est.ok && inHint, label: tool.label });
       }
-      showTip(tool.label, st.est);
+      if (st.hint && !inRect(st.hint.rect, p.x, p.y)) showTip(tool.label, { ok: false, msg: `Place it inside the highlighted tract (${st.hint.tract})` });
+      else showTip(tool.label, st.est, st.hint ? `For tract ${st.hint.tract}` : '');
     } else if (t === 'link') {
       if (!st.a) {
         R('setPreview', p.node ? { point: { x: p.node.x, y: p.node.y, foot: footOf(p.node) }, ok: p.node.type !== 'hub' } : null);
@@ -379,8 +616,18 @@ export function createTools(ui) {
     el, refreshMenu, setTool, cancel,
     get tool() { return tool; },
     frame() {
+      if ((st.drag || st.wd || mouse.down || (st.rt && st.rt.down)) && ui.blocked()) dropGesture();
       if (st.wPending && performance.now() - (st.wT || 0) >= 80) mouse.dirty = true; // a throttled wire estimate is due
+      if (st.rt && st.rt.pending && performance.now() - st.rt.t >= 80) routeEstimate(true);
       if (mouse.dirty) { mouse.dirty = false; hover(); }
+      if (routeCard.open) routeCard.frame(); // its loop labels follow the camera
+    },
+    // Enter builds the route; Backspace removes its last point. Returns true when the key was used.
+    key(k) {
+      if (!tool || tool.tool !== 'route' || ui.blocked()) return false;
+      if (k === 'Enter') return routeBuild();
+      if (k === 'Backspace') return routeUndo();
+      return false;
     },
     poke() { if (mouse.over && tool && tool.tool !== 'inspect') mouse.dirty = true; },
     reset() { st = {}; tool = null; setTool('inspect'); },

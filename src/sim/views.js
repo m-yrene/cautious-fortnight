@@ -8,6 +8,7 @@ import { coOf, bbCapability, isLive } from './network.js';
 import { creditLimitOf } from './economy.js';
 import { adslYear } from './actions.js';
 import { isPowered } from './events.js';
+import { ispInspect } from './isps.js';
 
 const STREETS = ['Orange', 'Lemon', 'Jacaranda', 'Sepulveda', 'Mesa', 'Palm', 'Mission', 'Arroyo', 'Citrus', 'Olive', 'Pacific', 'Vista', 'Canyon', 'Sunset', 'Rancho', 'Valencia', 'Magnolia', 'Laurel', 'Cypress', 'Del Mar'];
 const SUFFIX = ['Ave', 'St', 'Blvd', 'Dr', 'Way', 'Ln', 'Ct', 'Pl'];
@@ -169,7 +170,8 @@ export function inspect(S, t) {
     actions.push(act(S, n.coils ? 'Pull load coils' : 'Load-coil long loops', 'upgradeNode', { id: n.id, what: 'coils', arg: !n.coils }, 'Load Coils: extend reach by blocking high-frequency noise.'));
     if (uplink) for (const a of linkActions(S, uplink, 'Trunk: ')) actions.push(a);
     terms.push('Central Office', 'Busy Hour');
-    return { title: n.name, subtitle: `Central Office · since ${Math.floor(n.built)}`, rows, bars, actions, interior: true, terms, focus: { x: n.x, y: n.y }, rect: n.rect };
+    if (n.tracts && n.tracts.length) rows.push(['Added tracts', String(n.tracts.length)]);
+    return { title: n.name, subtitle: `Central Office · since ${Math.floor(n.built)}`, rows, bars, actions, interior: true, terms, focus: { x: n.x, y: n.y }, rect: n.rect, tracts: n.tracts || [] };
   }
   if (n.type === 'cab') {
     const def = CABINETS[n.kind];
@@ -205,8 +207,9 @@ export function inspect(S, t) {
     actions.push(act(S, 'Remove cabinet', 'demolish', { id: n.id }));
     terms.push(n.kind === 'sai' ? 'Cross-Connect Cabinet' : n.kind === 'dlc' ? 'Digital Loop Carrier' : n.kind === 'fttn' ? 'FTTN' : 'FTTP');
     bars.push({ label: 'Load', value: Math.min(1, ld.peakUtil || 0), text: fmtPct(ld.peakUtil || 0, 0) });
-    return { title: n.name, subtitle: def.label, rows, bars, actions, interior: false, terms, focus: { x: n.x, y: n.y }, rect: n.rect };
+    return { title: n.name, subtitle: def.label, rows, bars, actions, interior: false, terms, focus: { x: n.x, y: n.y }, rect: n.rect, tracts: n.tracts || [] };
   }
+  if (n.type === 'isp') return ispInspect(S, n); // local ISP (isps.js)
   if (n.type === 'hub') {
     const T = LINK_TIERS[n.ldTier];
     rows.push(['Long-distance trunks', `${T.label} × ${n.ldUnits} = ${T.ch * n.ldUnits} circuits`]);
@@ -295,8 +298,10 @@ export function buildMenu(S) {
     add('Build', k, c.label, 'place', { action: 'buildCabinet', args: { kind: k }, cost: c.cost, foot: 1, unlocked: y >= yr, why: y >= yr ? '' : `Available ${Math.floor(yr)}`, desc: c.desc, rectSize: c.maxRect });
   }
   add('Cable', 'wire', 'Wire Homes', 'wire', { action: 'wire', desc: 'Click a home, or drag along a street, and a line crew strings cable from your network along the poles and drops a wire to each home. Homes on a street that already has your cable only need the drop.' });
+  add('Cable', 'route', 'Route Cable', 'route', { action: 'wireRoute', desc: 'Draw the street cable yourself: click your cable, a CO or a cabinet, then click or drag along the streets. Shows the new cable, the cost and every home\'s loop length to the switch before you build (Enter).' });
   add('Cable', 'link', 'Run Cable', 'link', { action: 'buildLink', desc: 'Click a site, click waypoints (45°/90° runs), then click the CO or hub it should connect to. Click a cell site first to sell it backhaul.' });
-  add('Cable', 'rect', 'Serving Area', 'rect', { action: 'setRect', desc: 'Select a CO or cabinet, then drag a rectangle to set the block it serves.' });
+  add('Cable', 'tract', 'Service Area', 'tract', { action: 'addTract', desc: 'Select a CO or cabinet, then click blocks of homes (tracts) to add them to its service area. Shows the homes and the worst loop against its reach; click a tract it already serves to drop it.' });
+  add('Cable', 'rect', 'Area Rectangle', 'rect', { action: 'setRect', desc: 'Select a CO or cabinet, then drag a rectangle to set the block it serves.' });
   add('Brush', 'b_fttp', 'Paint FTTP', 'brush', { action: 'brush', args: { order: 'fttp' }, unlocked: y >= 2001, why: 'Available 2001', desc: 'You paint, the crews build: fiber hubs and fiber to every premises in the area.' });
   add('Brush', 'b_fttn', 'Paint FTTN', 'brush', { action: 'brush', args: { order: 'fttn' }, unlocked: y >= CABINETS.fttn.year, why: 'Available 2006', desc: CABINETS.fttn.desc });
   add('Brush', 'b_dlc', 'Paint DLC', 'brush', { action: 'brush', args: { order: 'dlc' }, desc: CABINETS.dlc.desc });
@@ -314,12 +319,15 @@ export function rulesView(S) {
   return RULE_DEFS.map(r => ({ key: r.key, label: r.label, options: r.options, value: G.rules[r.key], unlocked: y >= r.unlock, unlockYear: r.unlock, tip: r.tip }));
 }
 
+// crews with a job (driving to it or on site): the same count as sim.workView().busy and the HUD
+const crewBusy = (G, kind) => (G.crewSlots || []).filter(c => c.kind === kind && (kind === 'line' ? c.projectId != null : c.targetId != null)).length;
+
 export function companyView(S) {
   const G = S.state, y = G.time.year;
   const lm = G.fin.lastMonth || { rev: {}, cost: {}, R: 0, C: 0 };
   const sections = [];
   sections.push({
-    title: 'Crews', rows: [['Line crews', `${G.crews.line} (${Math.min(G.crews.line, G.projects.length)} busy)`, ''], ['Repair crews (on call)', String(G.crews.repair), ''], ['Projects queued', String(G.projects.length), G.projects.length > G.crews.line * 2 ? 'warn' : ''], ['Wiring jobs', String(G.projects.filter(p => p.kind === 'wire').length)], ['Homes waiting for a drop', String(G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.want > 0).length)]],
+    title: 'Crews', rows: [['Line crews', `${G.crews.line} (${crewBusy(G, 'line')} busy)`, ''], ['Repair crews (on call)', `${G.crews.repair} (${crewBusy(G, 'repair')} out on repairs)`, ''], ['Projects queued', String(G.projects.length), G.projects.length > G.crews.line * 2 ? 'warn' : ''], ['Wiring jobs', String(G.projects.filter(p => p.kind === 'wire').length)], ['Homes waiting for a drop', String(G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.want > 0).length)]],
     actions: [act(S, '+1 line crew', 'crews', { kind: 'line', delta: 1 }), act(S, '−1 line crew', 'crews', { kind: 'line', delta: -1 }), act(S, '+1 repair crew', 'crews', { kind: 'repair', delta: 1 }), act(S, '−1 repair crew', 'crews', { kind: 'repair', delta: -1 })],
     note: 'Line crews build projects and connect customers. Repair crews fix outages; more of them means shorter outages.',
   });

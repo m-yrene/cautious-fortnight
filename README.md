@@ -42,8 +42,9 @@ New game options: **Tutorial** (wire your first home and watch the crew), **Sand
 **God mode** (testing: jump to any era with or without an autopilot building the network, add money and crews,
 instant builds, trigger disasters).
 
-Time runs on two clocks: a day passes every 90 s at 1× (for traffic analysis), a year every 3 minutes
-(1 minute at 3×, 20 s at 9×). Disasters, fines and line saturation auto-pause the game.
+One day on the clock is one month: 00:00 → 23:59 is a calendar month, so a year is 12 days. A month takes
+60 s at 1× (a year 12 minutes; 4 min at 3×, 80 s at 9×, about 27 s at 27×). Crews keep a brisk real-time pace:
+you watch the trucks drive the streets and the cable go up. Disasters, fines and line saturation auto-pause the game.
 
 ## Development
 ```bash

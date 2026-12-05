@@ -11,11 +11,22 @@ export const START_YEAR = 1984.0;
 export const END_YEAR = 2026.0;        // game ends after 2025 is played out
 
 // ---------- Clocks ----------
-// Day clock: one full day = 90 real seconds at 1x.  Era clock: one year = 180 s at 1x.
-export const DAY_SECONDS_1X = 90;
-export const YEAR_SECONDS_1X = 180;
-export const SPEEDS = [0, 1, 3, 9];
-export const SIM_STEP_HOURS = 0.25;    // fixed traffic step on the day clock
+// One in-game day is one month: 00:00 → 23:59 on the clock is a calendar month, so a year is 12 days.
+// A month takes 60 real seconds at 1× (a year 12 min at 1×, 4 min at 3×, 80 s at 9×, ~27 s at 27×).
+// The year is derived from the day count (year = START_YEAR + (day + hour/24) / 12), so month
+// boundaries are exactly midnight.
+export const DAY_SECONDS_1X = 60;
+export const YEAR_SECONDS_1X = DAY_SECONDS_1X * 12; // 720
+export const SPEEDS = [0, 1, 3, 9, 27];
+export const SIM_STEP_HOURS = 0.5;     // fixed traffic step on the day clock (48 per day/month)
+export const SIM_MAX_STEPS_PER_UPDATE = 16; // per sim.update(dt ≤ 0.25 s): 27× needs ~5.4 steps
+// busy-hour peaks (what month-end checks and the inspector read) fall to this fraction over one day (= a month);
+// applied per step in traffic.js, so the month-end check at midnight still sees the day's busy hour
+export const PEAK_HOLD_PER_DAY = 0.85;
+// Pacing: builds, upgrades, wiring, cabinets, links and repairs keep the real-time durations they had when a
+// year took 180 s at 1×, so in game time they are 4× shorter. Every project duration (addProject) and the
+// repair rate are scaled by this one factor.
+export const BUILD_TIME_SCALE = 180 / YEAR_SECONDS_1X; // 0.25
 
 // ---------- Helpers for year-indexed curves ----------
 // curve: [[year, value], ...] sorted. Linear interpolation, clamped.
@@ -175,19 +186,27 @@ export const POWER = {
   ugShare: [[1984, 0.0], [1988, 0.05], [1990, 0.15], [1995, 0.3], [2000, 0.45], [2010, 0.6], [2025, 0.7]],
 };
 // Distribution ("street") cable from a CO/cabinet to the homes, one road tile at a time, plus the drop.
-// cost per road tile (250 ft); dur in years of era time (one year = 180 s at 1×).
+// cost per road tile (250 ft); dur in years at the old pace (one year = 180 s at 1×), see BUILD_TIME_SCALE.
 export const DIST = {
   aerialPerTile: 700,       // lashed to the power company's poles (pole-attachment rights)
   ownPolePerTile: 1200,     // aerial where there are no power poles yet: we set our own poles
   jointTrenchPerTile: 1000, // underground-power subdivision: share the developer's trench
   trenchPerTile: 4500,      // our choice to bury it on a street that has poles
   dropAerial: 300, dropUG: 600,
-  lineJumper: 150,
-  installFee: 200,          // the customer's one-time installation charge per home (businesses pay double)          // each extra line in a home that already has its drop (pairs jumpered at the terminal)
+  lineJumper: 150,          // each extra line in a home that already has its drop (pairs jumpered at the terminal)
+  installFee: 200,          // the customer's one-time installation charge per home (businesses pay double)
+  // job durations below are in years at the old pace; addProject scales them by BUILD_TIME_SCALE
   durAerialTile: 0.005, durTrenchTile: 0.012, durDropAerial: 0.006, durDropUG: 0.01, durSetup: 0.01,
   autoPremium: 0.3,         // auto-wiring rule: engineering overhead on every job it orders
-  maxHomesPerJob: 12,
+  maxHomesPerJob: 12,       // a bigger order becomes several jobs (block by block) …
+  maxJobsPerOrder: 20,      // … up to this many per order
 };
+// Day one (1984): only the old core around Main Street CO has drops; the rest of the served town is built and
+// waiting for its first drop, so the opening loop is wiring homes. The core is filled nearest-first
+// (businesses count as `bizDistMult` × closer) until `share` of the served units are wired, always everything
+// within `minRadius` tiles and nothing beyond `maxRadius`. Homes waiting for that first drop get a grace period
+// (months, staggered per home between the two values) before they start complaining.
+export const START_WIRED = { share: 0.3, bizDistMult: 0.7, minRadius: 5, maxRadius: 14, graceMonths: [6, 18] };
 // Cell-tower backhaul: carriers bought T1 bundles until the 4G-LTE era moved them to fiber Ethernet.
 export const TOWER_FIBER_YEAR = 2008;
 
@@ -221,7 +240,17 @@ export const REGULATION = {
   ftthExemptYear: 2003.5,
   fttnSharingDecisionYear: 2005.5,
   usfBidStart: 1998,
+  // USF broadband speed (Mbit/s) a bid promises; a bid is held to the target in force when it was won
+  usfSpeed: [[1998, 4], [2012, 10], [2018, 25]],
+  // audits after a bid's deadline: a yearly roll within the window; always audited once before the window
+  // closes; a failed audit is re-checked once more; then the bid retires (subsidy continues, audits stop)
+  usfAudit: { chance: 0.4, windowYears: 4, maxAudits: 2, failShare: 0.1, clawbackMonths: 24 },
 };
+export function usfSpeedAt(year) {
+  let v = REGULATION.usfSpeed[0][1];
+  for (const [y, s] of REGULATION.usfSpeed) if (year >= y) v = s;
+  return v;
+}
 
 // ---------- Costs ----------
 export const COSTS = {
@@ -244,7 +273,12 @@ export const COSTS = {
 
 export const CREWS = {
   startLine: 2, startRepair: 1, maxLine: 40, maxRepair: 30,
-  repairRatePerCrew: 4, // damage units repaired per crew per game-week
+  // damage units repaired per crew per game-week while on site (4 at the old 180 s/year pace; scaled so a
+  // repair takes the same real time as before)
+  repairRatePerCrew: 4 / BUILD_TIME_SCALE,
+  // trucks drive along the streets (never through the freeway except at arterial crossings) from job to job
+  driveTilesPerSec: 3,      // tiles per real second at 1× (converted to game time with YEAR_SECONDS_1X)
+  hireCost: 8000, severance: 4000,
 };
 
 // ---------- Reliability grading ----------
@@ -365,6 +399,14 @@ export const TERRAIN = { FLAT: 0, HILL: 1, WASH: 2, PARK: 3 };
 export const ROAD = { NONE: 0, LOCAL: 1, ARTERIAL: 2, FREEWAY: 3 };
 export const ZONE = { NONE: 0, RES: 1, COM: 2, RURAL: 3 };
 
+// ---------- Map geometry shared by mapgen and the renderer (world units, 1 tile = 1) ----------
+// The concrete flood channel is drawn along M.washLine; every tile the drawn band touches is WASH terrain,
+// so no lot, tree or ordinary street sits on its walls. Half-widths from the centreline:
+// lip (outer edge of the concrete apron), bank (top of the sloped wall), foot (bottom of the wall), water.
+export const CHANNEL = { lip: 1.3, bank: 1.08, foot: 0.55, water: 0.2, bankH: 0.035, floorH: -0.36,
+  dipFloorH: -1.22, dipRun: 6 };   // near the freeway the floor dips to dipFloorH (culvert under the cut)
+export const FREEWAY = { surfaceH: -0.85, deckT: 0.16, wallH: 0.15 }; // sunken lanes; overpass deck thickness; sound wall
+
 // ---------- Layers (map overlays) ----------
 export const LAYERS = [
   { id: 'none',    label: 'Normal',        key: '1' },
@@ -401,4 +443,32 @@ export const PALETTE = {
   good: 0x3ecf6a, warn: 0xffc93c, bad: 0xff4a4a,
   // colorblind-safe alternates (Okabe-Ito)
   cb: { call: 0xf0e442, dial: 0x0072b2, dataLo: 0x56b4e9, dataHi: 0xe69f00, good: 0x009e73, warn: 0xf0e442, bad: 0xd55e00 },
+};
+
+// ---------- Routing, power grid, service-area tracts and local ISPs (sim-routing) ----------
+// Power company feeds: new powered streets connect back to the grid along the streets.
+// Costs are path weights per road tile (feeder lines prefer the arterials).
+// costSpan: a power-line span over the freeway or the wash, up to spanMax tiles (power only, never our
+// cable); outsideMult: ties outside the unlocked area cost more (feeds stay in town unless a road only
+// reaches the map edge).
+export const POWER_GRID = { costArterial: 2, costLocal: 3, costCrossing: 2, costSpan: 6, spanMax: 5, outsideMult: 2 };
+// Loop length along the real cable: the drop from the pole/pedestal to the house (kft); street
+// distance fields cached per source tile (LRU size); cable trees refresh every `cableBatch` new tiles.
+export const LOOP = { dropKft: 0.1, cacheFields: 96, cableBatch: 48 };
+// Hand-wired routes (wire {route}): limits per job.
+export const ROUTE = { maxWaypoints: 400, maxTiles: 900, maxHomes: 60 };
+// Service areas by tract (superblocks between arterials): engineering cost to add one.
+export const TRACTS = { addCost: 0 };
+// Local ISPs (1991+): rival dial-up calls terminate on their PRI lines in the downtown corridor.
+// count: ISPs in business by year. Lines are PRI B-channels (23 per PRI) sized for the busy-hour
+// Erlangs × headroom + spare; they take CO line ports and pay PRICES.rivalTrunkPerCh per channel.
+// When their modem traffic outgrows their own leased lines (ownMbps) they order backhaul from their
+// building to the serving CO (T1s, then OC-3); we earn backhaulPerT1 per T1 or backhaulFiber per fiber unit.
+export const ISPS = {
+  year: 1991,
+  count: [[1991, 2], [1995, 5], [1998, 7], [2002, 4], [2008, 2], [2015, 1]],
+  priChannels: 23, headroom: 1.25, spare: 8,
+  ownMbps: 0.6, orderAt: 0.85,
+  backhaulPerT1: 380, backhaulFiber: 1600,
+  names: ['Valley.net', 'SoCal Online', 'Inland Dial-Up', 'PacificNet', 'Orange Grove Online', 'Desert Modem Co.', 'NetZone', 'Mission Internet', 'Arroyo Access', 'Citrus.com'],
 };

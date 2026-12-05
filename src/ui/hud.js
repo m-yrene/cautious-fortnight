@@ -1,5 +1,5 @@
 // Top HUD bar: VFD clock, speed controls, money, network stats, reliability, panel buttons.
-import { h, icon, setText, setTone, money, signedMoney, fmtNum, clockText } from './dom.js';
+import { h, icon, setText, setTone, money, signedMoney, fmtNum, speedSteps, monthDial } from './dom.js';
 
 const GRADE_TIP = 'Reliability grade\nShare of call attempts that connected (all-time). 99.9% = win (B), 99.99% = bonus (A), 99.999% = S+ (five nines). Your final score is data moved × the grade multiplier.';
 
@@ -13,10 +13,12 @@ export function createHud(ui) {
   };
 
   // clock
+  // month + year, then a dial and the day of the month showing how far through the month we are
   const date = h('span.vfd-date'), time = h('span.vfd-time'), sunMoon = h('span.vfd-ico');
+  const dial = h('span.vfd-dial');
   const era = h('div.vfd-era');
-  const clock = h('div.vfd', { tip: 'Date and time of day\nThe busy hour is in the evening for homes and mid-morning for offices.' },
-    h('div.vfd-row', date, h('span.vfd-sep'), sunMoon, time), era);
+  const clock = h('div.vfd', { tip: 'Date\nThe dial shows how far through the month we are. The busy hour is in the evening for homes and mid-morning for offices.' },
+    h('div.vfd-row', date, h('span.vfd-sep'), sunMoon, dial, time), era);
 
   // speed
   const spBtn = (sp, label, key) => {
@@ -24,7 +26,7 @@ export function createHud(ui) {
       sp === 0 ? icon('pause') : label);
     b.sp = sp; return b;
   };
-  const speedBtns = [spBtn(0, '', 'Space'), spBtn(1, '1×', 'Z'), spBtn(3, '3×', 'X'), spBtn(9, '9×', 'C')];
+  const speedBtns = [spBtn(0, '', 'Space'), ...speedSteps().map(st => spBtn(st.v, st.label, st.key))];
   const autoBadge = h('div.auto-badge', { text: 'AUTO-PAUSED', tip: 'Paused by an event\nResolve the card to carry on at your previous speed, or press Space.' });
   autoBadge.hidden = true;
   const speed = h('div.hud-speed', speedBtns, autoBadge);
@@ -41,9 +43,11 @@ export function createHud(ui) {
   const cCmp = cell('Complaints', 'Complaints index\nComplaints per 1,000 lines per month. The regulator\'s limit is 10: above it come letters, then fines.');
   const regime = h('span.regime');
   const cReg = h('div.hud-cell.hud-regime', { tip: 'Regulatory regime\nRate-of-Return: building pays. Price Cap: efficiency pays. Bondholders: they control your capital budget.' }, h('div.hud-lab', { text: 'Regime' }), h('div.hud-val', regime));
-  const cCrews = cell('Crews', 'Line crews busy / total\nEach line crew works one project at a time: wiring jobs, cable, cabinets, upgrades. Queued projects wait for a free crew. Repair crews go to damage on their own. Hire crews in the Company panel (click).');
+  const cCrews = cell('Crews', 'Line crews busy / total\nEach line crew works one project at a time: wiring jobs, cable, cabinets, upgrades. Queued projects wait for a free crew. Repair crews go to damage on their own. Click for the list of trucks: what each crew is doing, where it is going.');
   cCrews.classList.add('hud-crews');
-  cCrews.addEventListener('click', () => ui.togglePanel('company'));
+  cCrews.addEventListener('click', () => { if (ui.crewList) ui.crewList.toggle(cCrews); else ui.togglePanel('company'); });
+  cCrews.setAttribute('role', 'button'); cCrews.tabIndex = 0;
+  cCrews.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); cCrews.click(); } });
   const crewQ = h('span.crew-q');
   cCrews.v.append(h('span.crew-n'), crewQ);
   const godBadge = h('button.god-badge', { tip: 'God mode is on (testing)\nCtrl+Shift+G opens the god panel.', onclick: () => ui.god && ui.god.toggle() }, icon('bolt'), h('span.god-badge-t', { text: 'GOD' }));
@@ -67,10 +71,14 @@ export function createHud(ui) {
 
   function update() {
     const s = sim.summary();
-    const d = s.dateLabel || `${s.monthName} ${s.yearInt}`;
-    setText(date, d.toUpperCase());
-    setText(time, clockText(s.hour));
-    const day = s.hour >= 6 && s.hour < 18.5;
+    const md = monthDial(s.year);
+    setText(date, md.label.toUpperCase());
+    setText(time, String(md.day).padStart(2, '0'));
+    const deg = Math.round(md.frac * 360);
+    if (dial._deg !== deg) { dial._deg = deg; dial.style.setProperty('--p', deg + 'deg'); }
+    if (clock.dataset.tip !== md.tip) clock.dataset.tip = `${md.tip}\nThe dial shows how far through the month we are. The busy hour is in the evening for homes and mid-morning for offices.`;
+    const vh = sim.visualHour ? sim.visualHour() : s.hour;
+    const day = vh >= 6 && vh < 18.5;
     if (sunMoon._day !== day) { sunMoon._day = day; sunMoon.replaceChildren(icon(day ? 'sun' : 'moon')); }
     setText(era, s.era);
     for (const b of speedBtns) b.classList.toggle('on', s.paused ? b.sp === 0 : b.sp === s.speed);
@@ -90,15 +98,16 @@ export function createHud(ui) {
     regime.className = 'regime ' + (s.regime === 'Bondholders' ? 'r-bond' : s.regime === 'Price Cap' ? 'r-cap' : 'r-ror');
     setText(cScore.v, fmtNum(s.score));
     for (const k in btns) btns[k].classList.toggle('on', ui.panelId === k);
+    cCrews.classList.toggle('on', !!(ui.crewList && ui.crewList.open));
     const G = sim.state;
     let wv = null;
     try { wv = sim.workView ? sim.workView() : null; } catch (e) { wv = null; }
     if (wv) {
-      const busy = wv.crews.filter(c => c.kind === 'line').length, total = G.crews.line, rBusy = wv.crews.filter(c => c.kind === 'repair').length;
+      const busy = wv.busy.line, total = G.crews.line, rBusy = wv.busy.repair; // wv.crews also lists parked trucks
       setText(cCrews.v.children[0], `${busy}/${total}`);
       setText(crewQ, wv.queued.length ? `+${wv.queued.length}` : '');
       setTone(cCrews.v.children[0], busy >= total && wv.queued.length ? 'warn' : '');
-      cCrews.dataset.tip = `Line crews: ${busy} busy of ${total}${wv.queued.length ? ` · ${wv.queued.length} project${wv.queued.length > 1 ? 's' : ''} queued` : ''}\nRepair crews: ${rBusy} out of ${G.crews.repair} on a job.\nEach line crew works one project at a time: wiring jobs, cable, cabinets, upgrades. Queued projects wait for a free crew. Click to hire crews in the Company panel.`;
+      if (ui.crewList && ui.crewList.open) delete cCrews.dataset.tip; else cCrews.dataset.tip = `Line crews: ${busy} busy of ${total}${wv.queued.length ? ` · ${wv.queued.length} project${wv.queued.length > 1 ? 's' : ''} queued` : ''}\nRepair crews: ${rBusy} out of ${G.crews.repair} on a job.\nEach line crew works one project at a time: wiring jobs, cable, cabinets, upgrades. Queued projects wait for a free crew. Click for the list of trucks (hire more in the Company panel).`;
     }
     godBadge.hidden = !G.god;
   }

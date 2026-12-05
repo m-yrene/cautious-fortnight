@@ -1,7 +1,8 @@
 // Network topology: serving areas, loop lengths, routes, auto-routing of cable.
-import { TILE_KFT, CABINETS, POWER_TIERS, COIL_EXTRA_KFT, NOISE_MARGIN_KFT, ROAD, TERRAIN, LINK_TIERS, ACCESS, PON, curveAt } from '../config.js';
-import { manhattan, inRect, rectArea, simplifyPath, pathTiles } from './util.js';
-import { distRoute } from './plant.js';
+import { TILE_KFT, CABINETS, POWER_TIERS, COIL_EXTRA_KFT, NOISE_MARGIN_KFT, ROAD, TERRAIN, LINK_TIERS, ACCESS, PON, LOOP, curveAt } from '../config.js';
+import { manhattan, rectArea, simplifyPath, pathTiles } from './util.js';
+import { inArea, ensureTracts } from './areas.js';
+import { loopAlong, legsOf, flattenLegs, beginLoopPass, endLoopPass } from './routing.js';
 
 export function rebuildIndex(S) {
   const G = S.state, M = S.map;
@@ -61,57 +62,110 @@ export function reachFor(S, node, coiled) {
   return r + (coiled ? COIL_EXTRA_KFT : 0);
 }
 
-// Loop length in kft from building to the line's electronics (CO, DLC, FTTN or FDH)
-export function loopKft(S, b, node) {
-  const cx = b.x + (b.foot || 1) / 2, cy = b.y + (b.foot || 1) / 2;
-  let d = (Math.abs(cx - node.x - 0.5) + Math.abs(cy - node.y - 0.5)) * TILE_KFT + 0.1;
-  if (node.type === 'cab' && node.kind === 'sai') {
-    const l = S.linkById.get(node.link);
-    if (l) d += l.lenKft;
-    const p = S.nodeById.get(node.parent);
-    if (p && p.type === 'cab' && p.kind === 'sai') d += loopKft(S, { x: node.x, y: node.y, foot: 1 }, p) - 0.1;
-  }
-  return d;
+// Loop length in kft from building to the line's electronics (CO, DLC, FTTN or FDH), along the real
+// cable: drop + street cable (wired homes; the street path for unwired ones) + SAI feeder (routing.js).
+export function loopKft(S, b, node) { return loopAlong(S, b, node); }
+function cachedLoop(S, b, n, epoch) {
+  const w = (b.wired ? 1 : 0) + (b.fiber ? 2 : 0);
+  if (b._lkE === epoch && b._lkN === n.id && b._lkW === w) return b._lk;
+  b._lkE = epoch; b._lkN = n.id; b._lkW = w;
+  return (b._lk = loopAlong(S, b, n));
+}
+
+// Fill `grid` with the index of the first node in `list` whose service area covers each tile (-1: none).
+function areaGrid(S, list, grid) {
+  const M = S.map, W = M.W;
+  grid.fill(-1);
+  list.forEach((n, k) => {
+    const r = n.rect;
+    if (r) for (let y = Math.max(0, r.y0); y <= Math.min(M.H - 1, r.y1); y++) for (let x = Math.max(0, r.x0); x <= Math.min(W - 1, r.x1); x++) { const i = y * W + x; if (grid[i] < 0) grid[i] = k; }
+    if (n.tracts) for (const t of n.tracts) {
+      const T = M.tracts && M.tracts[t]; if (!T) continue;
+      for (let y = T.y0; y <= T.y1; y++) for (let x = T.x0; x <= T.x1; x++) { const i = y * W + x; if (grid[i] < 0 && M.tractId[i] === t) grid[i] = k; }
+    }
+  });
+  return grid;
 }
 
 // Assign each building its copper serving node (cnode) and fiber node (fnode); compute loop.
 export function assignServing(S) {
   const G = S.state;
+  // cable trees used for loop lengths refresh every LOOP.cableBatch new tiles of street cable
+  if (S._cntRev !== G._rev.plant || S._cableBatch === undefined) {
+    S._cntRev = G._rev.plant;
+    let nd = 0, nf = 0; for (const k in G.dist) nd++; for (const k in G.fdist || {}) nf++;
+    S._cableBatch = Math.floor(nd / LOOP.cableBatch); S._fiberBatch = Math.floor(nf / LOOP.cableBatch);
+  }
+  // loops only need recomputing when the cable batch, a node, its link or its area changed
+  let ep = S._cableBatch * 7919 + S._fiberBatch * 104729;
+  for (const n of G.nodes) if (n.type === 'co' || n.type === 'cab') {
+    const r = n.rect;
+    ep = (ep * 31 + n.id * 17 + (n.link || 0) * 13 + (n.parent || 0) + (n.constructing ? 7 : 0) + (r ? r.x0 + r.y0 * 3 + r.x1 * 5 + r.y1 * 11 : 0) + (n.tracts ? n.tracts.length * 101 : 0)) % 2147483647;
+  }
+  const epoch = ep;
+  beginLoopPass(S);
   const cos = G.nodes.filter(n => n.type === 'co' && isLive(n));
   const cabs = G.nodes.filter(n => n.type === 'cab' && isLive(n) && connected(S, n));
   const copperCabs = cabs.filter(c => c.kind !== 'fdh' && !c.retired && c.spliced !== false).sort((a, b) => rectArea(a.rect) - rectArea(b.rect));
   const fdhs = cabs.filter(c => c.kind === 'fdh');
+  // tile → first cabinet (in precedence order) whose area (rect + tracts, see inArea) covers it
+  const W = S.map.W;
+  ensureTracts(S.map);
+  const cabAt = areaGrid(S, copperCabs, S._cabAt || (S._cabAt = new Int16Array(W * S.map.H)));
+  const fdhAt = areaGrid(S, fdhs, S._fdhAt || (S._fdhAt = new Int16Array(W * S.map.H)));
   for (const b of G.buildings) {
-    let cn = null;
-    for (const c of copperCabs) if (inRect(c.rect, b.x, b.y)) { cn = c; break; }
+    const bi = b.y * W + b.x;
+    let cn = cabAt[bi] >= 0 ? copperCabs[cabAt[bi]] : null;
     if (!cn) {
       let best = Infinity;
-      for (const c of cos) if (!c.retired && inRect(c.rect, b.x, b.y)) {
+      for (const c of cos) if (!c.retired && inArea(S, c, b.x, b.y)) {
         const d = manhattan(b.x, b.y, c.x, c.y); if (d < best) { best = d; cn = c; }
       }
     }
-    let fn = null;
-    for (const f of fdhs) if (inRect(f.rect, b.x, b.y)) { fn = f; break; }
+    const fn = fdhAt[bi] >= 0 ? fdhs[fdhAt[bi]] : null;
     b.cnode = cn ? cn.id : null;
     b.fnode = fn ? fn.id : null;
     if (!fn) b.fiber = false;
     if (b.fiber && fn) {
-      b.node = fn.id; b.loopKft = loopKft(S, b, fn); b.coiled = false; b.reach = 99; b.voiceQ = 1;
+      b.node = fn.id; b.loopKft = cachedLoop(S, b, fn, epoch); b.coiled = false; b.reach = 99; b.voiceQ = 1;
       continue;
     }
-    b.node = cn ? cn.id : null;
-    if (!cn) { b.loopKft = 0; b.coiled = false; b.reach = 0; b.voiceQ = 0; continue; }
-    const L = loopKft(S, b, cn);
-    b.loopKft = L;
-    const base = reachFor(S, cn, false);
-    const coilHost = cn.type === 'co' || cn.kind === 'sai';
-    let coilFlag = coilHost && cn.coils;
-    if (cn.kind === 'sai' && !coilFlag) { const co = coOf(S, cn); coilFlag = co && co.coils; }
-    b.coiled = !!(coilFlag && L > base);
-    b.reach = reachFor(S, cn, b.coiled);
+    if (!cn) { b.node = null; b.loopKft = 0; b.coiled = false; b.reach = 0; b.voiceQ = 0; continue; }
+    let q = loopQuality(S, cn, cachedLoop(S, b, cn, epoch));
+    if (q.L > q.reach) {
+      // Overlapping areas: the precedence node (smallest cabinet area, else nearest CO) leaves this loop
+      // out of reach — the street path to it can run far around a block. Take whichever other covering
+      // node gives the clearest loop (another cabinet, or a CO), so a cabinet placed beside noisy homes
+      // actually picks them up.
+      for (const alt of copperCabs.concat(cos)) {
+        if (alt === cn || alt.retired || !inArea(S, alt, b.x, b.y)) continue;
+        const qa = loopQuality(S, alt, altLoop(S, b, alt, epoch));
+        if (qa.L - qa.reach < q.L - q.reach - 0.05) { cn = alt; q = qa; if (q.L <= q.reach) break; }
+      }
+      b.cnode = cn.id;
+    }
+    b.node = cn.id;
+    b.loopKft = q.L; b.coiled = q.coiled; b.reach = q.reach;
     // voice quality 1 = clear, falls to 0 at reach + margin
-    b.voiceQ = L <= b.reach ? 1 : Math.max(0, 1 - (L - b.reach) / NOISE_MARGIN_KFT);
+    b.voiceQ = q.L <= q.reach ? 1 : Math.max(0, 1 - (q.L - q.reach) / NOISE_MARGIN_KFT);
   }
+  endLoopPass(S);
+}
+function loopQuality(S, cn, L) {
+  const base = reachFor(S, cn, false);
+  const coilHost = cn.type === 'co' || cn.kind === 'sai';
+  let coilFlag = coilHost && cn.coils;
+  if (cn.kind === 'sai' && !coilFlag) { const co = coOf(S, cn); coilFlag = co && co.coils; }
+  const coiled = !!(coilFlag && L > base);
+  return { L, coiled, reach: reachFor(S, cn, coiled) };
+}
+// Loops to the other nodes that cover a noisy home (few homes): cached per building and epoch.
+function altLoop(S, b, n, epoch) {
+  const w = (b.wired ? 1 : 0) + (b.fiber ? 2 : 0);
+  if (!b._lkAlt || b._lkAlt.e !== epoch || b._lkAlt.w !== w) b._lkAlt = { e: epoch, w, m: new Map() };
+  let v = b._lkAlt.m.get(n.id);
+  if (v === undefined) { v = loopAlong(S, b, n); b._lkAlt.m.set(n.id, v); }
+  return v;
 }
 
 // What broadband tech and speed (Mbps) can this building get from us right now?
@@ -145,10 +199,6 @@ export function bbCapability(S, b) {
 }
 
 // ---------- Routes (for particles and for traffic accounting) ----------
-function lPath(ax, ay, bx, by) {
-  // L-shaped street path from building to node (x first, then y)
-  return [[ax, ay], [bx, ay], [bx, by]];
-}
 export function nodeCenter(n) { const f = nodeFoot(n); return [n.x + f / 2 - 0.5, n.y + f / 2 - 0.5]; }
 export function bCenter(b) { const f = b.foot || 1; return [b.x + f / 2 - 0.5, b.y + f / 2 - 0.5]; }
 
@@ -167,16 +217,11 @@ export function upPath(S, node, untilType = 'co') {
   return pts;
 }
 
+// Building → serving node → ... → CO as one polyline: the concatenated legs (drop, street cable,
+// feeders) from routing.legsOf. Fiber homes follow the fiber street cable.
 export function routeOf(S, b) {
-  if (!b || !b.node) return null;
-  const n = S.nodeById.get(b.node);
-  if (!n) return null;
-  const [bx, by] = bCenter(b), [nx, ny] = nodeCenter(n);
-  // along our street cable when the home is on it; otherwise as the crow walks (L-shaped)
-  const d = !b.fiber ? distRoute(S, b, n) : null;
-  const pts = d ? simplifyPath([[bx, by], ...d, [nx, ny]]) : lPath(bx, by, nx, ny);
-  if (n.type !== 'co') for (const p of upPath(S, n)) pts.push(p);
-  return pts;
+  const legs = legsOf(S, b);
+  return legs ? flattenLegs(legs) : null;
 }
 
 // ---------- Auto-routing for new cable (A* on the tile grid, prefers streets) ----------

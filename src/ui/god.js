@@ -79,6 +79,8 @@ export function createGod(ui) {
     year = Math.max(1984, Math.min(2025.99, year));
     if (year <= now + 0.005) { ui.toast(`Already past ${Math.floor(year)}. Jumps only go forward (start a new game to go back).`, 'warn', 4500); return; }
     if (!G().god) sim.act('god', { op: 'enable', value: true });
+    // a jump ends the first-game tutorial for good (the autopilot's wiring is not the player's)
+    if (ui.tutorial && ui.tutorial.active) ui.tutorial.end('skipped');
     ff = { from: now, to: year, autopilot: autopilot.checked, t0: performance.now() };
     sim.state.time.paused = true;
     ui.busy = true;
@@ -147,7 +149,7 @@ export function createGod(ui) {
       update();
       const st = (renderer && renderer.stats) || {};
       let busy = 0, q = 0;
-      try { const wv = sim.workView(); busy = wv.crews.filter(c => c.kind === 'line').length; q = wv.queued.length; } catch (e) { /* ignore */ }
+      try { const wv = sim.workView(); busy = wv.busy.line; q = wv.queued.length; } catch (e) { /* ignore */ }
       const g = G();
       setText(stats, `${Math.round(fps)} fps · ${st.calls ?? '–'} calls · ${st.triangles != null ? (st.triangles / 1000).toFixed(0) + 'k tris' : '–'} · JS ${st.jsMs != null ? st.jsMs.toFixed(1) : '–'} ms\n${g.projects.length} projects · crews ${busy}/${g.crews.line} busy · ${q} queued · ${money(g.fin.cash)}`);
     },

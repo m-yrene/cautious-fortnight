@@ -1,6 +1,6 @@
 // Timeline, disasters (quake, fire, flood, heat/blackouts, wind), warnings, power outages,
 // damage & repairs, cell towers, competitor milestones.
-import { TIMELINE, HAZARD, CREWS, WIRELESS, LINK_TIERS, REGULATION, PRICES, curveAt, CABINETS, TERRAIN, TOWER_FIBER_YEAR } from '../config.js';
+import { TIMELINE, HAZARD, CREWS, WIRELESS, LINK_TIERS, REGULATION, PRICES, curveAt, CABINETS, TERRAIN, TOWER_FIBER_YEAR, usfSpeedAt } from '../config.js';
 import { inRect, clamp, fmtMoney, rectIntersects } from './util.js';
 import { coOf, coToHub, isLive, nodeCenter } from './network.js';
 import { distToPolyline } from './mapgen.js';
@@ -64,7 +64,7 @@ export function repairs(S, dy) {
   for (const it of items) {
     if (capacity <= 0) break;
     it.dmgMax = Math.max(it.dmgMax || 0, it.dmg);
-    const d = Math.min(it.dmg, capacity);
+    const d = Math.min(it.dmg, capacity, S.repairCap ? S.repairCap(it, dy) : Infinity); // only where a repair crew is on site
     it.dmg -= d; capacity -= d;
     if (it.dmg <= 1e-6) { it.dmg = 0; it.dmgCause = ''; it.dmgMax = 0; changed = true; }
   }
@@ -399,20 +399,49 @@ export function yearly(S) {
   // rival ISPs
   if (y >= 1991) G.comp.rivalIsps = Math.round(curveAt([[1991, 2], [1995, 5], [1998, 7], [2002, 4], [2008, 2], [2015, 1]], y));
   G.comp.cableSpeed = curveAt([[1998.9, 0], [1999, 1.5], [2002, 3], [2005, 6], [2008, 20], [2010, 50], [2014, 105], [2017, 300], [2020, 1000], [2025, 1200]], y);
-  // USF audit
-  if (G.usfBids && G.usfBids.length && y >= REGULATION.usfBidStart) {
-    for (const bid of G.usfBids) {
-      if (y < bid.deadline) continue;
-      if (rng() < 0.4) {
-        const short = G.buildings.filter(b => b.usf && b._usfShort).length;
-        if (short > 0) {
-          const claw = short * PRICES.usfPerLine * 24;
-          G.fin.cash -= claw; G._monthFines = (G._monthFines || 0) + claw; G.reg.strikes++;
-          S.alert({ kind: 'fine', title: 'USF Audit', text: `Auditors found ${short} subsidized rural homes still without the promised speeds. ${fmtMoney(claw)} clawed back and a strike on your record.`, choices: [{ key: 'ok', label: 'Ouch' }], terms: ['USF'] });
-        } else S.news('USF audit passed. The rural upgrades were real.', 'reg');
-      }
+  // USF audits: each bid is audited on its own homes, against the speed it promised, a limited number of times
+  const A = REGULATION.usfAudit;
+  for (const bid of usfBids(S)) {
+    if (bid.done || y < bid.deadline) continue;
+    if (y >= bid.deadline + A.windowYears) { bid.done = true; continue; } // window closed: retire
+    const last = y >= bid.deadline + A.windowYears - 1; // final year of the window: audit for sure
+    if (!last && rng() >= A.chance) continue;
+    bid.audits = (bid.audits || 0) + 1;
+    const homes = bid.ids.map(id => S.bById.get(id)).filter(b => b && b.usf && !b.constructing);
+    const short = homes.filter(b => (b.bbMbps || 0) < bid.mbps).length;
+    const fail = short > 0 && short > homes.length * A.failShare;
+    if (short > 0) {
+      const claw = short * PRICES.usfPerLine * A.clawbackMonths;
+      G.fin.cash -= claw; G._monthFines = (G._monthFines || 0) + claw;
+      if (fail) G.reg.strikes++;
+      S.alert({ kind: 'fine', title: 'USF Audit', text: `Auditors checked the ${homes.length} rural homes from your ${Math.floor(bid.at)} bid: ${short} still lack the promised ${bid.mbps} Mbit/s. ${fmtMoney(claw)} clawed back${fail ? ' and a strike on your record' : ''}.${fail && bid.audits < A.maxAudits && !last ? ' They will be back to check again.' : ''}`, choices: [{ key: 'ok', label: 'Ouch' }], terms: ['USF'] });
+    } else S.news(`USF audit of the ${Math.floor(bid.at)} bid passed. The rural upgrades were real.`, 'reg');
+    if (!fail || bid.audits >= A.maxAudits) bid.done = true;
+  }
+}
+
+// USF bids with their homes and promised speed. Bids saved before these were recorded get them here:
+// the action flags only homes no earlier bid holds, so a bid's homes are the flagged ones in its rect
+// that no earlier bid claims.
+export function usfBids(S) {
+  const G = S.state;
+  const bids = G.usfBids || [];
+  if (bids.some(b => !b.ids)) {
+    const claimed = new Set();
+    for (const bid of bids) {
+      if (!bid.ids) bid.ids = G.buildings.filter(b => b.usf && inRect(bid.rect, b.x, b.y) && !claimed.has(b.id)).map(b => b.id);
+      for (const id of bid.ids) claimed.add(id);
     }
   }
+  for (const bid of bids) if (bid.mbps === undefined) bid.mbps = usfSpeedAt(bid.at);
+  return bids;
+}
+
+// Promised speed per subsidized home, for bids still under audit
+export function usfPromised(S) {
+  const m = new Map();
+  for (const bid of usfBids(S)) if (!bid.done) for (const id of bid.ids) m.set(id, bid.mbps);
+  return m;
 }
 
 function spawnTower(S) {
@@ -434,6 +463,7 @@ function spawnTower(S) {
 export function removeLink(S, id) {
   const G = S.state;
   G.links = G.links.filter(l => l.id !== id);
+  if (S.cancelProjectsFor) S.cancelProjectsFor({ linkId: id }); // its cable/upgrade jobs go with it
   for (const n of G.nodes) { if (n.link === id) { n.link = null; } if (n.backhaul === id) n.backhaul = null; }
   S.reindex(); G._rev.network++;
 }
@@ -450,7 +480,8 @@ export function godDisaster(S, kind) {
     case 'psps': psps(S); return true;
     case 'tower': return !!spawnTower(S);
     case 'fault': {
-      const l = G.links.filter(l => !l.constructing)[Math.floor(rng() * G.links.length)] || G.links[0];
+      const live = G.links.filter(l => !l.constructing);
+      const l = live[Math.floor(rng() * live.length)];
       if (!l) return false;
       l.dmg = 1; l.dmgCause = 'Cable fault (god mode)'; refreshOutages(S); G._rev.network++; G._rev.layer++; return true;
     }

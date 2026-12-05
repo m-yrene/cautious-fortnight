@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { BUILDING_KINDS } from '../config.js';
 import { createUniforms } from './materials.js';
-import { createTerrain } from './terrain.js';
+import { createTerrain, isDrivable, canDrive } from './terrain.js';
 import { createBuildings } from './buildings.js';
 import { createTrees } from './trees.js';
 import { createNetwork } from './network.js';
@@ -30,6 +30,7 @@ export function createRenderer(canvas, sim) {
   let quality = null;
   let time = 0;
   let interior = null;
+  let crewFocus = null;       // crew slot highlighted by setCrewFocus
   const stats = { calls: 0, triangles: 0, frameMs: 0, jsMs: 0, particles: 0 };
   const last = { b: -1, n: -1, l: -1, unlocked: '', outKey: '', layerT: 0, litT: 0, constructT: 0, constructSig: '' };
 
@@ -50,13 +51,14 @@ export function createRenderer(canvas, sim) {
       const h = buildings.heightOf(o.id);
       return h !== undefined ? h : terrain.tileBase(o.x, o.y, o.foot || 1) + (BUILDING_KINDS[o.kind] ? BUILDING_KINDS[o.kind].height : 0.5);
     };
-    const particles = createParticles(sim, terrain, group, 3200);
     const fx = createFX(sim, U, terrain, group, heightOf);
     fx.onShake((v) => camCtl.shake(v));
     const overlays = createOverlays(sim, U, terrain, group, heightOf);
     const poles = createPoles(sim, U, terrain, group, { heightOf });
+    const particles = createParticles(sim, terrain, group, 3200, { poles, network }); // ride the drawn wires
     const crews = createCrews(sim, U, terrain, group, { heightOf, camera: () => camCtl.camera, pxPerUnit: () => camCtl.pxPerUnit * renderer.getPixelRatio(), dpr: () => renderer.getPixelRatio() });
     world = { group, terrain, buildings, trees, network, particles, fx, overlays, poles, crews, heightOf, map: sim.map };
+    crews.setFocus(crewFocus);
     last.b = last.n = last.l = -1; last.unlocked = '';
     quality = null;
     const co = sim.state.nodes.find(n => n.type === 'co');
@@ -66,8 +68,16 @@ export function createRenderer(canvas, sim) {
   function disposeWorld() {
     if (!world) return;
     world.buildings.dispose(); world.trees.dispose(); world.network.dispose(); world.poles.dispose(); world.crews.dispose();
+    world.fx.dispose();
+    for (const k of ['particles', 'overlays']) if (world[k] && world[k].dispose) world[k].dispose();
     scene.remove(world.group);
-    world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    // whatever is still in the group (terrain, structures, markings, overlays, particles): geometry + materials
+    const mats = new Set();
+    world.group.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) for (const m of Array.isArray(o.material) ? o.material : [o.material]) mats.add(m);
+    });
+    for (const m of mats) m.dispose();
     world = null;
   }
 
@@ -212,10 +222,40 @@ export function createRenderer(canvas, sim) {
   }
 
   // ---- picking ----
+  const pickTopCache = { b: -1, n: -1, v: 8 };
+  function pickTop() {
+    const R = sim.state._rev || {};
+    if (pickTopCache.b === R.buildings && pickTopCache.n === R.network && last.b === R.buildings && last.n === R.network) return pickTopCache.v;
+    let m = 0;
+    const M = sim.map;
+    for (let i = 0; i < M.elev.length; i++) if (M.elev[i] > m) m = M.elev[i];
+    m += 0.6;
+    for (const h of world.network.nodeHeight.values()) if (h > m) m = h;
+    for (const b of sim.state.buildings) { const h = world.heightOf('building', b); if (h > m) m = h; }
+    pickTopCache.b = R.buildings; pickTopCache.n = R.network; pickTopCache.v = m + 0.5;
+    return pickTopCache.v;
+  }
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
+  // crew trucks: screen-space pick against the drawn trucks (generous radius: they are small)
+  function pickCrew(clientX, clientY) {
+    if (!world) return null;
+    const rc = canvas.getBoundingClientRect();
+    camCtl.camera.updateMatrixWorld();
+    const r = Math.max(14, Math.min(40, camCtl.pxPerUnit * 0.45));
+    return world.crews.pick(clientX - rc.left, clientY - rc.top, rc.width, rc.height, camCtl.camera, r);
+  }
   function pick(clientX, clientY) {
     if (!world) return null;
+    const crew = pickCrew(clientX, clientY);
+    const p = pickWorld(clientX, clientY);
+    if (crew == null) return p ? Object.assign(p, { crew: null }) : null;
+    if (p) return Object.assign(p, { crew });
+    const c = world.crews.position(crew);
+    const x = c ? Math.floor(c.x) : 0, y = c ? Math.floor(c.z) : 0;
+    return { x, y, building: null, node: null, link: null, wx: (c ? c.x : 0) - 0.5, wy: (c ? c.z : 0) - 0.5, crew };
+  }
+  function pickWorld(clientX, clientY) {
     const rc = canvas.getBoundingClientRect();
     ndc.set(((clientX - rc.left) / rc.width) * 2 - 1, -((clientY - rc.top) / rc.height) * 2 + 1);
     camCtl.camera.updateMatrixWorld();
@@ -223,12 +263,12 @@ export function createRenderer(canvas, sim) {
     const o = ray.ray.origin, d = ray.ray.direction;
     if (d.y > -1e-4) return null;
     const M = sim.map, T = world.terrain;
-    // march from above the tallest building down to the ground
-    const top = 7.5;
+    // march from above the tallest object (towers on hills, office towers) down to the ground
+    const top = pickTop();
     let t = (top - o.y) / d.y;
     const horiz = Math.hypot(d.x, d.z);
     const step = horiz > 1e-3 ? 0.12 / horiz : 1;
-    const tEnd = (-1 - o.y) / d.y;
+    const tEnd = (-1.6 - o.y) / d.y; // the channel floor dips to ~-1.2 at the freeway culvert
     let hitX = null, hitZ = null, objTile = null;
     for (let k = 0; k < 2000 && t <= tEnd; k++, t += Math.min(step, (tEnd - t) + 1e-3)) {
       const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
@@ -253,10 +293,10 @@ export function createRenderer(canvas, sim) {
     const x = objTile ? objTile[0] : Math.floor(hitX), y = objTile ? objTile[1] : Math.floor(hitZ);
     if (x < 0 || y < 0 || x >= M.W || y >= M.H) return null;
     const at = sim.at(x, y);
-    // ground point for link proximity
     let gx = hitX, gz = hitZ;
     if (objTile) { gx = x + 0.5; gz = y + 0.5; }
-    let link = world.network.nearestLink(gx, gz, 0.6);
+    // links: measured along the ray against the wires where they are drawn (pole line, sag height)
+    let link = world.network.nearestLink(o, d, 0.45);
     if (!link && at.links && at.links.length) link = at.links[0];
     return { x, y, building: at.building || null, node: at.node || null, link: link || null, wx: gx - 0.5, wy: gz - 0.5 };
   }
@@ -267,6 +307,12 @@ export function createRenderer(canvas, sim) {
     resize,
     setLayer,
     pick,
+    pickCrew,
+    // highlight a crew truck (ring), draw its remaining route on the road and a pin at its destination
+    setCrewFocus(slot) { crewFocus = slot == null ? null : slot; if (world) world.crews.setFocus(crewFocus); },
+    get crewFocus() { return crewFocus; },
+    // where the truck is drawn (world coords), e.g. to fly the camera to it; null when not on screen yet
+    crewPosition(slot) { return world ? world.crews.position(slot) : null; },
     setPreview(p) { if (world) world.overlays.setPreview(p || null); },
     setSelection(s) { if (world) world.overlays.setSelection(s || null); },
     focus(x, y, zoom) { camCtl.focus(x + 0.5, y + 0.5, zoom); },
@@ -285,7 +331,10 @@ export function createRenderer(canvas, sim) {
       const rc = canvas.getBoundingClientRect();
       return { x: rc.left + (v.x + 1) / 2 * rc.width, y: rc.top + (1 - v.y) / 2 * rc.height };
     },
+    // visible surface height (decks, sunken freeway, channel) — the same as terrain.groundH / surfaceH
     groundH(x, z) { return world ? world.terrain.groundH(x, z) : 0; },
+    isDrivable(x, y) { return isDrivable(sim.map, x, y); },
+    canDrive(x0, y0, x1, y1) { return canDrive(sim.map, x0, y0, x1, y1); },
     getView() { return camCtl.getView(); },
     setView(v) { camCtl.setView(v); },
     onKey(e) { return camCtl.onKey(e); },

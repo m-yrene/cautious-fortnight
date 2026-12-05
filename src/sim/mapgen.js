@@ -3,7 +3,53 @@
 // a fault line running NW→SE, a freeway, a mile-ish arterial grid with one old diagonal boulevard,
 // subdivisions of single-family homes, strip malls at corners, apartments, and a downtown core.
 import { makeRng, makeNoise } from '../rng.js';
-import { MAP_W, MAP_H, TERRAIN, ROAD, HAZARD, ZONE } from '../config.js';
+import { MAP_W, MAP_H, TERRAIN, ROAD, HAZARD, ZONE, CHANNEL } from '../config.js';
+
+// The street graph our cable runs on (same rules as plant.js streetNeighbors): local and arterial tiles,
+// 4-connected, diagonal steps where neither orthogonal tile is street, and freeway tiles only where an
+// arterial crosses on an overpass. Marks lots whose service tile (plant.js serviceTile) is not on the
+// largest street component as cut, and frees their tiles.
+function cutOffLots(M, lots, lotAt) {
+  const { W, H, road, idx, inb } = M;
+  const isStreet = (x, y) => inb(x, y) && (road[idx(x, y)] === ROAD.LOCAL || road[idx(x, y)] === ROAD.ARTERIAL);
+  const isArt = (x, y) => inb(x, y) && road[idx(x, y)] === ROAD.ARTERIAL;
+  const isCrossing = (x, y) => inb(x, y) && road[idx(x, y)] === ROAD.FREEWAY && (isArt(x, y - 1) || isArt(x, y - 2)) && (isArt(x, y + 1) || isArt(x, y + 2));
+  const comp = new Int32Array(W * H).fill(-1), sizes = [];
+  const D8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  for (let s = 0; s < W * H; s++) {
+    const sx = s % W, sy = (s / W) | 0;
+    if (comp[s] >= 0 || !(isStreet(sx, sy) || isCrossing(sx, sy))) continue;
+    const c = sizes.length, q = [s];
+    comp[s] = c;
+    for (let h = 0; h < q.length; h++) {
+      const x = q[h] % W, y = (q[h] / W) | 0;
+      for (const [dx, dy] of D8) {
+        const nx = x + dx, ny = y + dy;
+        if (!(isStreet(nx, ny) || isCrossing(nx, ny))) continue;
+        if (dx && dy && (isCrossing(nx, ny) || isStreet(x + dx, y) || isStreet(x, y + dy))) continue;
+        const k = idx(nx, ny);
+        if (comp[k] < 0) { comp[k] = c; q.push(k); }
+      }
+    }
+    sizes.push(q.length);
+  }
+  let main = 0;
+  for (let c = 1; c < sizes.length; c++) if (sizes[c] > sizes[main]) main = c;
+  for (const lot of lots) {
+    const f = lot.w, cands = [];
+    for (let k = 0; k < f; k++) cands.push([lot.x + k, lot.y - 1, 0], [lot.x + f, lot.y + k, 1], [lot.x + k, lot.y + f, 2], [lot.x - 1, lot.y + k, 3]);
+    let best = null, bs = -1;
+    for (const [x, y, d] of cands) {
+      if (!isStreet(x, y)) continue;
+      const sc = (d === (lot.face & 3) ? 10 : 0) + (road[idx(x, y)] === ROAD.LOCAL ? 2 : 1);
+      if (sc > bs) { bs = sc; best = [x, y]; }
+    }
+    if (!best) for (const [x, y] of [[lot.x - 1, lot.y - 1], [lot.x + f, lot.y - 1], [lot.x - 1, lot.y + f], [lot.x + f, lot.y + f]]) if (isStreet(x, y)) { best = [x, y]; break; }
+    if (best && comp[idx(best[0], best[1])] === main) continue;
+    lot.cut = true;
+    for (let dy = 0; dy < lot.h; dy++) for (let dx = 0; dx < lot.w; dx++) lotAt[idx(lot.x + dx, lot.y + dy)] = -1;
+  }
+}
 
 export function generateMap(seed) {
   const W = MAP_W, H = MAP_H, N = W * H;
@@ -59,6 +105,18 @@ export function generateMap(seed) {
       }
     }
   }
+  // The drawn concrete channel follows washLine (world coords); every tile its band (out to the lip)
+  // touches is wash too, so lots, trees and local streets keep clear of the channel walls.
+  const washLine = wash.map(p => [p[0] + 0.5, p[1] + 0.5]);
+  {
+    const g = polyDistGrid(washLine, W, H, 2, CHANNEL.lip + 1);
+    const GW = 2 * W + 1;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let m = Infinity;
+      for (let b = 0; b <= 2; b++) for (let a = 0; a <= 2; a++) m = Math.min(m, g[(2 * y + b) * GW + 2 * x + a]);
+      if (m < CHANNEL.lip) { terrain[idx(x, y)] = TERRAIN.WASH; elev[idx(x, y)] = 0; }
+    }
+  }
 
   // ---- Fault line NW → SE ----
   const faultLine = [];
@@ -91,10 +149,12 @@ export function generateMap(seed) {
     }
   }
   // Old diagonal boulevard (45°) from the SW into downtown
+  const diag = new Uint8Array(N); // boulevard tiles (render: 45° paint between consecutive ones)
   for (let i = 0; ; i++) {
     const x = 14 + i, y = 156 - i;
     if (x > CX - 8 || y < CY + 8) break;
     setRoad(x, y, ROAD.ARTERIAL);
+    if (road[idx(x, y)] === ROAD.ARTERIAL) diag[idx(x, y)] = 1;
   }
 
   // ---- Reserve initial CO site and hub site ----
@@ -148,7 +208,21 @@ export function generateMap(seed) {
     blocks.push({ ax, ay, bx, by, isDowntown, isPark });
   }
 
-  // Remove local streets that dead-end into the freeway rows (just cosmetic consistency)
+  // The boulevard's 45° paint covers the inner half of the two corner tiles between consecutive
+  // boulevard tiles: keep those clear of lots, buildings and trees.
+  const clear = new Uint8Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (!diag[idx(x, y)]) continue;
+    for (const [dx, dy] of [[1, 1], [1, -1]]) {
+      if (!inb(x + dx, y + dy) || !diag[idx(x + dx, y + dy)]) continue;
+      for (const [cx, cy] of [[x + dx, y], [x, y + dy]]) if (!road[idx(cx, cy)]) { clear[idx(cx, cy)] = 1; reserved[idx(cx, cy)] = 1; }
+    }
+  }
+  // Freeway crossings: arterials go over the (sunken) freeway on overpass decks; local streets end at the wall.
+  const overpass = new Uint8Array(N);
+  for (let x = 0; x < W; x++) {
+    if (road[idx(x, FWY - 1)] === ROAD.ARTERIAL && road[idx(x, FWY + 2)] === ROAD.ARTERIAL) { overpass[idx(x, FWY)] = 1; overpass[idx(x, FWY + 1)] = 1; }
+  }
   // ---- Parcel placement ----
   const devYearAt = (x, y) => {
     const d = Math.hypot(x - CX, y - CY);
@@ -261,6 +335,20 @@ export function generateMap(seed) {
     }
   }
 
+  // Winding hill roads step diagonally too: the renderer paves the inner half of each free corner tile
+  // there, so keep those clear of trees (a ranch already on one keeps its lot; that half stays unpaved).
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (road[idx(x, y)] !== ROAD.LOCAL) continue;
+    for (const [dx, dy] of [[1, 1], [1, -1]]) {
+      if (!inb(x + dx, y + dy) || road[idx(x + dx, y + dy)] !== ROAD.LOCAL || road[idx(x + dx, y)] || road[idx(x, y + dy)]) continue;
+      for (const [cx, cy] of [[x + dx, y], [x, y + dy]]) if (lotAt[idx(cx, cy)] < 0) clear[idx(cx, cy)] = 1;
+    }
+  }
+
+  // Lots whose drop would hang off a street stub the freeway or the wash cuts off from the street network
+  // could never be wired: leave them undeveloped (kept in `lots` with cut:true so lot indices stay stable).
+  cutOffLots({ W, H, road, idx, inb }, lots, lotAt);
+
   // ---- Fire hazard: hills + wildland-urban interface ----
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (hillScore[idx(x, y)] > 0.02) hazard[idx(x, y)] |= HAZARD.FIRE;
@@ -270,7 +358,7 @@ export function generateMap(seed) {
   const trees = [];
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = idx(x, y);
-    if (road[i] || lotAt[i] >= 0 || terrain[i] === TERRAIN.WASH) continue;
+    if (road[i] || lotAt[i] >= 0 || terrain[i] === TERRAIN.WASH || clear[i]) continue;
     if (reserved[i] && terrain[i] !== TERRAIN.PARK) continue;
     const t = terrain[i];
     const p = t === TERRAIN.HILL ? 0.35 : t === TERRAIN.PARK ? 0.3 : 0.12;
@@ -280,9 +368,30 @@ export function generateMap(seed) {
     }
   }
   // Freeway-side palms
-  for (let x = 2; x < W; x += 3) if (!road[idx(x, FWY - 1)] && rng() < 0.6) trees.push([x + 0.5, FWY - 0.6, 0]);
+  for (let x = 2; x < W; x += 3) if (!road[idx(x, FWY - 1)] && terrain[idx(x, FWY - 1)] !== TERRAIN.WASH && rng() < 0.6) trees.push([x + 0.5, FWY - 0.6, 0]);
 
-  return { W, H, seed, terrain, elev, road, hazard, zone, trees, faultLine, wash, lots, lotAt, hub: hubSite, coSite, freewayY: FWY, idx, inb };
+  return { W, H, seed, terrain, elev, road, hazard, zone, trees, faultLine, wash, washLine, diag, clear, overpass, lots, lotAt, hub: hubSite, coSite, freewayY: FWY, idx, inb };
+}
+
+// Distance from the points of a grid (spacing 1/sub tile, (W*sub+1) × (H*sub+1) points) to a polyline,
+// computed only within maxD of it (Infinity elsewhere).
+export function polyDistGrid(pts, W, H, sub, maxD) {
+  const GW = W * sub + 1, GH = H * sub + 1;
+  const g = new Float32Array(GW * GH).fill(Infinity);
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
+    const x0 = Math.max(0, Math.floor((Math.min(ax, bx) - maxD) * sub)), x1 = Math.min(GW - 1, Math.ceil((Math.max(ax, bx) + maxD) * sub));
+    const y0 = Math.max(0, Math.floor((Math.min(ay, by) - maxD) * sub)), y1 = Math.min(GH - 1, Math.ceil((Math.max(ay, by) + maxD) * sub));
+    for (let gy = y0; gy <= y1; gy++) for (let gx = x0; gx <= x1; gx++) {
+      const px = gx / sub, py = gy / sub;
+      let t = ((px - ax) * dx + (py - ay) * dy) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const d = Math.hypot(px - ax - t * dx, py - ay - t * dy);
+      const k = gy * GW + gx;
+      if (d < g[k]) g[k] = d;
+    }
+  }
+  return g;
 }
 
 export function distToPolyline(px, py, pts) {

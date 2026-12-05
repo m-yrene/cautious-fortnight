@@ -1,6 +1,6 @@
 // Small DOM helpers, icons, formatting and the shared tooltip for the UI.
-import { GLOSSARY } from '../config.js';
-import { fmtMoney, fmtNum } from '../sim/util.js';
+import { GLOSSARY, SPEEDS } from '../config.js';
+import { fmtMoney, fmtNum, MONTHS } from '../sim/util.js';
 
 export { fmtMoney, fmtNum };
 
@@ -64,6 +64,21 @@ export function clockText(hour) {
   return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
 }
 
+// Game speeds from config (SPEEDS without the 0 = pause), each with its hotkey: Z X C V …
+const SPEED_KEYS = ['Z', 'X', 'C', 'V', 'B', 'N'];
+export const speedSteps = () => SPEEDS.filter(v => v > 0).slice(0, SPEED_KEYS.length).map((v, i) => ({ v, key: SPEED_KEYS[i], label: v + '×' }));
+// The calendar shown on the clocks: month + year, and how far through the month we are (from the
+// game year alone, so it reads right whatever the clock rate is).
+const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export function monthDial(year) {
+  const y = Number.isFinite(year) ? year : 1984;
+  const yr = Math.floor(y), mf = (y - yr) * 12, m = Math.max(0, Math.min(11, Math.floor(mf)));
+  const frac = Math.max(0, Math.min(0.9999, mf - m));
+  const days = m === 1 ? (yr % 4 === 0 ? 29 : 28) : [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
+  const day = 1 + Math.floor(frac * days);
+  return { label: `${MONTHS[m]} ${yr}`, frac, day, days, tip: `Day ${day} of ${MONTH_FULL[m]} ${yr}` };
+}
+
 // ---------- icons (24×24 stroke icons) ----------
 const P = {
   inspect: '<path d="M5 3l13 7.5-5.5 1.6L10 18z"/><path d="M13 13l5 5"/>',
@@ -105,6 +120,9 @@ const P = {
   truck: '<path d="M2 7h11v9H2zM13 10h4.5l3.5 3.5V16h-8"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   check: '<path d="M4.5 12.5l5 5L20 7"/>',
+  route: '<circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h5v-7h5V7"/><path d="M12 15.5h.01M17 9.5h.01" stroke-width="3"/>',
+  tract: '<path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3z"/><path d="M14 15h7v6h-7z" stroke-dasharray="2.5 2"/><path d="M17.5 16.5v3M16 18h3"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1.2"/><circle cx="4" cy="12" r="1.2"/><circle cx="4" cy="18" r="1.2"/>',
 };
 export function icon(name, cls = '') {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

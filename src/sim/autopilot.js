@@ -18,7 +18,7 @@ function free(S, x, y, foot = 1) {
     const X = x + dx, Y = y + dy;
     if (!M.inb(X, Y)) return false;
     const i = M.idx(X, Y);
-    if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] || M.terrain[i] === 2 || M.terrain[i] === 1) return false;
+    if (S.nAt[i] >= 0 || S.bAt[i] >= 0 || M.road[i] || M.terrain[i] === 2 || M.terrain[i] === 1 || (M.clear && M.clear[i])) return false;
     const U = G.unlocked; if (X < U.x0 || X > U.x1 || Y < U.y0 || Y > U.y1) return false;
   }
   return true;
@@ -37,6 +37,23 @@ export function autopilotMonth(S) {
   if (y >= 2008) G.rules.autoFttp = '$5k/mo';
   const cos = G.nodes.filter(n => n.type === 'co');
 
+  // day one: most of the served town is waiting for its first drop. Wire it by hand (no auto-wiring premium),
+  // block by block nearest the serving office first, keeping about two jobs per line crew in the queue.
+  const pendingDrop = new Set();
+  for (const p of G.projects) if (p.kind === 'wire') for (const st of p.steps) if (st[0] === 1) pendingDrop.add(st[1]);
+  const waitingHomes = G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.voiceQ > 0 && b.want > 0 && !pendingDrop.has(b.id));
+  if (waitingHomes.length >= 6 && G.fin.cash > 400000) {
+    let budget = 2 * G.crews.line - G.projects.filter(p => p.kind === 'wire').length;
+    const groups = new Map();
+    for (const b of waitingHomes) { const k = b.cnode + ':' + Math.floor(b.x / 6) + ',' + Math.floor(b.y / 6); let g = groups.get(k); if (!g) groups.set(k, g = []); g.push(b); }
+    const dist = g => { const n = S.nodeById.get(g[0].cnode); return n ? g.reduce((a, b) => a + Math.abs(b.x - n.x) + Math.abs(b.y - n.y), 0) / g.length : 99; };
+    for (const g of [...groups.values()].sort((a, b) => dist(a) - dist(b))) {
+      if (budget <= 0) break;
+      const r = act('wire', { ids: g.slice(0, 12).map(b => b.id), quiet: true });
+      if (r.ok) budget -= (r.ids || [r.id]).length; else if (/cash|bondholders/i.test(r.msg)) break;
+    }
+  }
+
   // unserved clusters → stretch a CO or build a new one; noisy clusters → DLC cabinet
   const unserved = G.buildings.filter(b => !b.constructing && !b.node);
   const uc = clusters(unserved, 16)[0];
@@ -47,7 +64,8 @@ export function autopilotMonth(S) {
       const r = co.rect, nr = { x0: Math.min(r.x0, uc.x - 4), y0: Math.min(r.y0, uc.y - 4), x1: Math.max(r.x1, uc.x + 4), y1: Math.max(r.y1, uc.y + 4) };
       if (nr.x1 - nr.x0 < 72 && nr.y1 - nr.y0 < 72) done = act('setRect', { id: co.id, rect: nr }).ok;
     }
-    if (!done && !cos.some(c => c.constructing) && G.fin.debt < 6e6) { const s = nearFree(S, uc.x, uc.y, 2); if (s) act('buildCO', { x: s[0], y: s[1] }); }
+    // one new office at a time, and not within a year of the last (crews build them in a few months now)
+    if (!done && !cos.some(c => c.constructing || y - c.built < 1) && G.fin.debt < 6e6) { const s = nearFree(S, uc.x, uc.y, 2); if (s) act('buildCO', { x: s[0], y: s[1] }); }
   }
   const noisy = G.buildings.filter(b => !b.constructing && b.node && b.voiceQ < 1 && !b.fiber);
   const nc = clusters(noisy, 12)[0];
@@ -68,6 +86,12 @@ export function autopilotMonth(S) {
     if (y >= 2008 && co.olt && co.olt.tech === 'bpon') act('upgradeNode', { id: co.id, what: 'olt', arg: 'gpon' });
     if (y >= 2017.2 && co.olt && co.olt.tech === 'gpon') act('upgradeNode', { id: co.id, what: 'olt', arg: 'xgs' });
     if (y >= 2016 && !co.shake) act('upgradeNode', { id: co.id, what: 'shake' });
+    // fiber hubs need OLT ports at the CO as take-up grows (a PON port per 32 subscribers)
+    if (co.olt && co.olt.ports && !G.projects.some(p => p.apply && p.apply.id === co.id && p.apply.what === 'olt')) {
+      let need = 0;
+      for (const f of G.nodes) if (f.type === 'cab' && f.kind === 'fdh' && f.parent === co.id) need += Math.ceil(((f._ponSubs || 0) + 1) / 32);
+      if (need >= co.olt.ports) act('upgradeNode', { id: co.id, what: 'olt', arg: co.olt.tech });
+    }
   }
   for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'dlc' && y >= 1998.6 && (c.dslPorts || 0) < 48 && G.fin.cash > 500000) act('upgradeNode', { id: c.id, what: 'dsl', arg: 48 });
   for (const c of G.nodes) if (c.type === 'cab' && c.kind === 'fttn' && y >= 2013 && !c.vectoring) act('upgradeNode', { id: c.id, what: 'vectoring' });
@@ -79,15 +103,24 @@ export function autopilotMonth(S) {
   if (y >= 2004 && G.fin.cash > 1.0e6 && G.fin.debt < 12e6 && Math.floor(y * 12) % 4 === 0) {
     const cands = G.nodes.filter(n => (n.type === 'cab' && n.kind !== 'fdh') || n.type === 'co').filter(n => !G.nodes.some(f => f.type === 'cab' && f.kind === 'fdh' && Math.abs(f.x - n.x) + Math.abs(f.y - n.y) < 12));
     cands.sort((a, b) => (a.plantCond ?? 1) - (b.plantCond ?? 1));
-    const c = cands[0];
-    if (c) { const r = c.type === 'co' ? { x0: c.x - 15, y0: c.y - 15, x1: c.x + 15, y1: c.y + 15 } : c.rect; act('brush', { rect: r, order: 'fttp' }); }
+    // the oldest copper first; skip areas fiber hubs already cover (else the overbuild stalls on one pick for good)
+    let tries = 0;
+    for (const c of cands) {
+      const rect = c.type === 'co' ? { x0: c.x - 15, y0: c.y - 15, x1: c.x + 15, y1: c.y + 15 } : c.rect;
+      if (!S.estimate('brush', { rect, order: 'fttp' }).ok) { if (++tries >= 6) break; continue; }
+      act('brush', { rect, order: 'fttp' });
+      break;
+    }
   }
   // crews scale with network
   // wiring jobs queue by design (auto-wiring keeps a short backlog): count them gently
   const wireJobs = G.projects.filter(p => p.kind === 'wire').length;
   const backlog = G.buildings.filter(b => !b.wired && !b.fiber && !b.constructing && b.cnode && b.waitMo > 3).length;
-  const wantCrews = Math.min(30, 3 + Math.floor((G.projects.length - wireJobs) / 2) + (backlog > 40 ? 1 : 0));
+  // the day-one backlog of homes waiting for a drop gets extra crews for the first years
+  const dayOne = y < 1988 ? (waitingHomes.length > 200 ? 2 : waitingHomes.length > 60 ? 1 : 0) : 0;
+  const wantCrews = Math.min(30, 3 + Math.floor((G.projects.length - wireJobs) / 2) + (backlog > 40 ? 1 : 0) + dayOne);
   if (G.crews.line < wantCrews && G.fin.cash > 1.5e6) act('crews', { kind: 'line', delta: 1 });
+  else if (G.crews.line > wantCrews + 2 && G.projects.length <= G.crews.line) act('crews', { kind: 'line', delta: -1 });
   if (G.crews.repair < 2 + Math.floor(G.buildings.length / 900) && G.fin.cash > 5e5) act('crews', { kind: 'repair', delta: 1 });
   if (G.fin.debt > 0 && G.fin.cash > 2e6) act('repay', { amount: G.fin.cash - 1.5e6 });
 }
