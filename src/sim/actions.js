@@ -103,6 +103,12 @@ export function applyProject(S, p) {
       const want = G.buildings.filter(b => !b.wired && !b.constructing && inArea(S, n, b.x, b.y));
       if (want.length) { assignServing(S); const r = ACTIONS.wire(S, { ids: want.map(b => b.id), quiet: true, after: [] }, false); if (r.ok) S.news(`${n.name}: crews are wiring ${r.homes} new homes in its area.`, 'build', n.x, n.y); }
     } break;
+    // a fiber hub's crew has passed a tract's homes (routing.js addTract): the tract joins its area
+    case 'tractPass': if (n) {
+      if (!(n.tracts || []).includes(a.tract)) n.tracts = [...(n.tracts || []), a.tract];
+      if (!n.constructing) fiberPass(S, n);
+      S.news(`${n.name}: fiber now passes the added tract.`, 'build', n.x, n.y);
+    } break;
     case 'batt': for (const id of a.ids) { const c = S.nodeById.get(id); if (c) c.batteryHrs = Math.max(c.batteryHrs || 0, a.hrs || 8); } break;
     case 'link': { const l = S.linkById.get(a.id); if (l) { l.constructing = false; l.progress = 1; } break; }
     case 'upNode': if (n) applyNodeUpgrade(S, n, a.what, a.arg); break;
@@ -284,6 +290,15 @@ function newLinkRecord(S, a, b, path, tier, units, ug) {
   const t = LINK_TIERS[tier];
   return { id: G.nextId++, a: a.id, b: b.id, path, tier, units, medium: t.medium, ug: !!ug, built: G.time.year, constructing: true, progress: 0, cond: 1, dmg: 0, lenKft: linkLenKft(path) };
 }
+// What it costs a fiber hub to take in `units` homes: the fiber pass per unit (cheaper with fiber R&D) plus
+// OLT ports on its CO sized for 60% take-up at 32 homes a port (at least `minPorts`). Used when a hub is
+// built (buildCabinet) and when a tract is added to one (routing.js addTract), so both charge the same.
+export function fiberPassCost(S, co, units, minPorts = 0) {
+  const pass = units * CONNECT_COST.fttpPassPerUnit * (S.state.rd.fiber ? 0.85 : 1);
+  const ports = Math.max(minPorts, Math.ceil(units * 0.6 / 32));
+  const tech = co && co.olt ? co.olt.tech : 'bpon';
+  return { pass, ports, tech, cost: pass + ports * PON[tech].oltPortCost };
+}
 function cabName(S, kind) {
   const n = S.state.nodes.filter(x => x.type === 'cab' && x.kind === kind).length + 1;
   return `${CABINETS[kind].short} ${n}`;
@@ -350,10 +365,8 @@ export const ACTIONS = {
     let extra = 0, oltPorts = 0;
     if (kind === 'fdh') {
       // fiber passes every home in the area; OLT ports at the CO
-      extra = units * CONNECT_COST.fttpPassPerUnit * (G.rd.fiber ? 0.85 : 1);
-      oltPorts = Math.max(1, Math.ceil(units * 0.6 / 32));
-      const pt = parent.olt ? parent.olt.tech : 'bpon';
-      extra += oltPorts * PON[pt].oltPortCost;
+      const fp = fiberPassCost(S, parent, units, 1);
+      extra = fp.cost; oltPorts = fp.ports;
     }
     if (kind === 'fttn') extra = 96 * curveAt(CONNECT_COST.vdslPort, yr);
     cost += extra;
