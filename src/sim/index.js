@@ -15,7 +15,7 @@ import { computePower, prewire, serviceTile, nodeAccess } from './plant.js';
 import { tractAt, ensureTracts } from './areas.js';
 import { tractInfo, legsOf } from './routing.js';
 import { workView, crewStep, syncCrewSlots, repairCapFor } from './work.js';
-import { autopilotMonth, autopilotAlerts } from './autopilot.js';
+import { autopilotMonth, autopilotAlerts, autopilotRules } from './autopilot.js';
 import * as V from './views.js';
 import { fmtMoney, inRect } from './util.js';
 
@@ -395,27 +395,40 @@ export function createSim() {
   // Steps the sim toward `year` for at most budgetMs of real time; call repeatedly until done.
   // autopilot: a scripted engineer builds the network on the way; otherwise time simply passes
   // (alerts get their default answer). Returns {done, year}.
+  // The autopilot plays once every month: G._ffMonth (the last month it played) carries over between
+  // calls, so a month whose first step ended one call still gets its turn at the start of the next.
+  // The autopilot's network rules apply only while a call is stepping: every call hands G.rules back as
+  // the player set them, so a jump (finished, cancelled, or saved half-way) never changes the player's rules.
   S.fastForward = (year, { autopilot = true, budgetMs = 40 } = {}) => {
     const G = S.state;
     const target = Math.min(year, END_YEAR - 0.02);
     const t0 = Date.now();
-    let lastM = G.time.day;
-    if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; if (autopilot) autopilotMonth(S); }
-    while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
-      if (autopilot) autopilotAlerts(S); else skipAlerts();
-      if (G.time.day !== lastM) { lastM = G.time.day; if (autopilot) autopilotMonth(S); }
-      step(SIM_STEP_HOURS);
+    const playerRules = autopilot ? { ...G.rules } : null;
+    try {
+      if (autopilot) autopilotRules(S);
+      if (G._ffStart == null || G._ffTarget !== target) { G._ffStart = G.time.year; G._ffTarget = target; G._ffMonth = null; }
+      while (G.time.year < target && Date.now() - t0 < budgetMs && !G.over) {
+        if (autopilot) autopilotAlerts(S); else skipAlerts();
+        if (autopilot && G._ffMonth !== G.time.day) { G._ffMonth = G.time.day; autopilotMonth(S); }
+        step(SIM_STEP_HOURS);
+      }
+      const done = G.time.year >= target || G.over;
+      if (done) {
+        if (autopilot) autopilotAlerts(S); else skipAlerts();
+        endFastForward();
+        S.emit('fastforward', { year: G.time.year });
+      }
+      return { done, year: G.time.year };
+    } finally {
+      if (playerRules) { for (const k in G.rules) if (!(k in playerRules)) delete G.rules[k]; Object.assign(G.rules, playerRules); }
     }
-    const done = G.time.year >= target || G.over;
-    if (done) {
-      if (autopilot) autopilotAlerts(S); else skipAlerts();
-      G._ffStart = null; G._ffTarget = null; G.time.paused = true;
-      G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1;
-      S.emit('fastforward', { year: G.time.year });
-    }
-    return { done, year: G.time.year };
   };
-  S.cancelFastForward = () => { const G = S.state; G._ffStart = null; G._ffTarget = null; G.time.paused = true; G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1; };
+  function endFastForward() {
+    const G = S.state;
+    G._ffStart = null; G._ffTarget = null; G._ffMonth = null; G.time.paused = true;
+    G._rev.buildings++; G._rev.network++; G._rev.layer++; G._rev.plant = (G._rev.plant || 0) + 1; G._rev.work = (G._rev.work || 0) + 1;
+  }
+  S.cancelFastForward = () => endFastForward();
   function skipAlerts() {
     const G = S.state;
     while (G.alerts.length) {

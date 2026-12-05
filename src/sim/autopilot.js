@@ -28,13 +28,20 @@ function nearFree(S, x, y, foot = 1) {
   return null;
 }
 
-export function autopilotMonth(S) {
+// The network rules the autopilot plays with. It sets them on G.rules; a caller that borrows the player's
+// game (god mode's jump, sim.fastForward) puts the player's own rules back afterwards.
+export function autopilotRules(S) {
   const G = S.state, y = G.time.year;
-  const act = (name, args) => { const r = S.act(name, args); if (!r.ok && S._apFail) S._apFail(name, args, r); return r; };
-  // rules
   G.rules.autoPorts = 'auto'; G.rules.autoTrunks = 'auto'; G.rules.autoConnect = 'auto';
   if (y >= 1995) { G.rules.longLoops = 'auto-cabinet'; G.rules.newCO = 'auto-co'; G.rules.autoBatteries = 'auto'; }
   if (y >= 2008) G.rules.autoFttp = '$5k/mo';
+}
+
+export function autopilotMonth(S) {
+  const G = S.state, y = G.time.year;
+  const act = (name, args) => { const r = S.act(name, args); if (!r.ok && S._apFail) S._apFail(name, args, r); return r; };
+  if (S._apTurn) S._apTurn(G.time.day); // test hook (like _apLog / _apFail): one call per month played
+  autopilotRules(S);
   const cos = G.nodes.filter(n => n.type === 'co');
 
   // day one: most of the served town is waiting for its first drop. Wire it by hand (no auto-wiring premium),
