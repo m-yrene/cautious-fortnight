@@ -63,7 +63,7 @@ export function computePower(S) {
     }
   }
   for (const k in grid) { const i = +k, c = grid[k]; if (P[i] !== 1) P[i] = c === 1 ? 1 : (P[i] || c); }
-  if (!S._distCleaned) { cleanFreewayCable(S); S._distCleaned = true; }
+  if (!distCleaned.has(G)) { cleanFreewayCable(S); distCleaned.add(G); } // once per game (new or loaded): each has its own state object
   S.powerStats = connectPower(S, P, grid);
   const old = S.power;
   let changed = !old || old.length !== P.length;
@@ -194,6 +194,8 @@ function freewayJumps(M, x, y, out) {
 }
 
 // Street cable must never sit in the freeway lanes (old saves; only overpass crossings carry it).
+// Cleaned once per state object, so every loaded game is checked (not just the first one a sim instance sees).
+const distCleaned = new WeakSet();
 function cleanFreewayCable(S) {
   const G = S.state, M = S.map;
   for (const D of [G.dist, G.fdist]) if (D) for (const k in D) {
@@ -347,14 +349,26 @@ export function tileCost(code) {
 export const tileDur = code => isUgCode(code) ? DIST.durTrenchTile : DIST.durAerialTile;
 
 // Tiles that already count as "our network" for routing: built street cable, node access tiles of live
-// copper nodes, plus tiles other pending jobs will build (→ dependency on that job).
+// copper nodes, plus tiles other pending jobs will build (→ dependency on that job). A cabinet that is
+// still being built (or not yet spliced) counts too, but as pending: cable planned from it waits for the
+// last of its feeder → set → splice jobs, so no home gets a dial tone off a cabinet with no path to the CO
+// (demolishing the cabinet cancels the jobs waiting on it, see actions.js demolish).
 export function networkTargets(S) {
   const G = S.state, M = S.map;
   const t = new Map(); // tile index → 0 (built) or pending project id
   for (const k in G.dist) t.set(+k, 0);
   for (const n of G.nodes) {
+    if (!(n.type === 'co' || (n.type === 'cab' && n.kind !== 'fdh'))) continue;
     if (n.constructing && n.type !== 'cab') continue;
-    if (n.type === 'co' || (n.type === 'cab' && n.kind !== 'fdh')) { const a = nodeAccess(S, n); t.set(M.idx(a[0], a[1]), 0); }
+    const a = nodeAccess(S, n), i = M.idx(a[0], a[1]);
+    if (n.type === 'cab' && (n.constructing || n.spliced === false)) {
+      if (t.has(i)) continue; // real cable already runs past its curb
+      let dep = 0;
+      for (const p of G.projects) if (p.apply && p.apply.id === n.id && (p.apply.t === 'node' || p.apply.t === 'splice')) dep = p.id;
+      if (dep) t.set(i, dep); else if (!n.constructing) t.set(i, 0);
+      continue;
+    }
+    t.set(i, 0);
   }
   for (const p of G.projects) if (p.kind === 'wire') for (const s of p.steps) if (s[0] === 0 && !t.has(s[1])) t.set(s[1], p.id);
   return t;

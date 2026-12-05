@@ -2,14 +2,14 @@
 // hand-drawn wiring routes (N4, action `wireRoute` / `wire {route}`), service-area tracts (N6,
 // actions `addTract` / `removeTract`) and flow legs that ride the cables (N11).
 // Pure sim (no DOM/THREE). See docs/ARCHITECTURE.md "Routing, tracts, power grid and ISPs".
-import { TILE_KFT, LOOP, ROUTE, DIST, NOISE_MARGIN_KFT, COIL_EXTRA_KFT, POWER_TIERS, CABINETS, TRACTS, ROAD } from '../config.js';
+import { TILE_KFT, LOOP, ROUTE, DIST, NOISE_MARGIN_KFT, COIL_EXTRA_KFT, POWER_TIERS, CABINETS, TRACTS, ROAD, PON } from '../config.js';
 import {
   streetNeighbors, serviceTile, nodeAccess, distCodeFor, tileCost, tileDur, isUgCode, isCrossing, Heap,
   networkTargets, cableTree, distRoute, DIST_AERIAL, DIST_OWNPOLE,
 } from './plant.js';
 import { reachFor, coOf, isLive, bCenter, nodeCenter, assignServing } from './network.js';
 import { ensureTracts, tractIdAt, inArea, areaBounds, tractCovered } from './areas.js';
-import { spend, addProject, stepWeights, charge } from './actions.js';
+import { spend, addProject, stepWeights, charge, fiberPassCost } from './actions.js';
 import { inRect, rectIntersects, fmtMoney } from './util.js';
 import { ispBackhaul } from './isps.js';
 
@@ -393,8 +393,9 @@ function addTract(S, args, dry) {
     return { ok: true, cost: r.cost, msg: `${cab.name} will serve the tract`, id: cab.id, tract: info };
   }
   if (tractCovered(S, n, t)) return { ok: false, cost: 0, msg: 'Already in its service area', tract: info };
+  if (n.kind === 'fdh') return addTractFiber(S, n, t, info, dry);
   // lots no street reaches can never be wired from anywhere: they don't block the tract
-  const fits = n.kind === 'fdh' || (info.unreachable < Math.max(1, info.lots) && info.worstKft <= info.reachKft);
+  const fits = info.unreachable < Math.max(1, info.lots) && info.worstKft <= info.reachKft;
   if (!fits) {
     const options = [];
     const host = n.type === 'co' ? n : n.kind === 'sai' ? coOf(S, n) : null;
@@ -432,14 +433,66 @@ function addTract(S, args, dry) {
   assignServing(S); G._rev.network++; G._rev.layer++;
   return { ok: true, cost, msg: `${n.name} now serves this tract (${info.units} units)`, tract: info };
 }
-// act('removeTract', {id, tract}): drop a tract from a node's service area.
+// A fiber hub taking in a tract is a build, priced like the hub's own area (actions.js buildCabinet): the
+// fiber pass for the homes the tract adds plus OLT ports for them on the hub's CO. A crew then passes the
+// homes (fiber street cable, plant.js fiberPass) and the tract joins the area when that job is done.
+// Size limit: like setRect, the hub's whole area (rectangle + tracts, counting tracts on order) may span at
+// most CABINETS.fdh.maxRect tiles each way.
+const tractJobs = (S, n) => S.state.projects.filter(p => p.apply && p.apply.t === 'tractPass' && p.apply.id === n.id);
+function addTractFiber(S, n, t, info, dry) {
+  const G = S.state, M = S.map, max = CABINETS.fdh.maxRect;
+  const no = (msg, extra = {}) => ({ ok: false, cost: 0, msg, tract: info, ...extra });
+  const jobs = tractJobs(S, n);
+  if (jobs.some(p => p.apply.tract === t.id)) return no('A crew is already passing that tract with fiber');
+  const co = S.nodeById.get(n.parent);
+  if (!co || co.type !== 'co') return no('This fiber hub has no Central Office to light it');
+  const r = areaBounds(S, n);
+  for (const q of [t, ...jobs.map(p => M.tracts[p.apply.tract])]) if (q) { r.x0 = Math.min(r.x0, q.x0); r.y0 = Math.min(r.y0, q.y0); r.x1 = Math.max(r.x1, q.x1); r.y1 = Math.max(r.y1, q.y1); }
+  const w = r.x1 - r.x0 + 1, h = r.y1 - r.y0 + 1;
+  if (w > max || h > max) {
+    const U = G.unlocked, rect = { x0: Math.max(t.x0, U.x0), y0: Math.max(t.y0, U.y0), x1: Math.min(t.x1, U.x1), y1: Math.min(t.y1, U.y1) };
+    const e = A.brush(S, { rect, order: 'fttp' }, true);
+    return no(`Too big for one fiber hub: its area would span ${w} × ${h} tiles and a hub's splitters cover ${max} × ${max}. This tract needs a hub of its own`,
+      { options: [{ kind: 'fiberHub', label: 'Build a fiber hub for this tract', action: 'brush', args: { rect, order: 'fttp' }, cost: e.cost || 0, enabled: !!e.ok, why: e.ok ? '' : e.msg }] });
+  }
+  let units = 0, homes = 0;
+  for (const b of G.buildings) if (tractIdAt(M, b.x, b.y) === t.id && !inArea(S, n, b.x, b.y)) { units += b.units; homes++; }
+  const fp = fiberPassCost(S, co, units), cost = fp.cost;
+  const e = charge(S, cost, dry); if (e) return { ...e, tract: info };
+  const what = `fiber pass for ${units} units in ${homes} buildings (${fmtMoney(fp.pass)})${fp.ports ? ` + ${fp.ports} ${PON[fp.tech].label} port${fp.ports > 1 ? 's' : ''} at ${co.name} (${fmtMoney(cost - fp.pass)})` : ''}`;
+  if (dry) return { ok: true, cost, msg: `Add this tract: ${what}`, tract: info, units, oltPorts: fp.ports };
+  spend(S, cost);
+  if (fp.ports) {
+    if (!co.olt) co.olt = { tech: fp.tech, ports: 0 };
+    co.olt.ports += fp.ports;
+    // hubs from old saves carry no port count: start from what demolishing one would have handed back
+    if (n.oltPorts == null) n.oltPorts = Math.max(1, Math.ceil(G.buildings.reduce((a, b) => a + (inRect(n.rect, b.x, b.y) ? b.units : 0), 0) * 0.6 / 32));
+    n.oltPorts += fp.ports; // handed back to the CO with the tract (removeTract) or the hub (demolish)
+    (n.tractPorts = n.tractPorts || {})[t.id] = fp.ports;
+  }
+  const setJob = G.projects.find(p => p.apply && p.apply.t === 'node' && p.apply.id === n.id);
+  addProject(S, { label: `Fiber pass for ${n.name}`, kind: 'cabinet', dur: 0.02 + units * 0.0006, apply: { t: 'tractPass', id: n.id, tract: t.id }, x: n.x, y: n.y, after: setJob ? [setJob.id] : [] });
+  G._rev.network++; G._rev.layer++;
+  return { ok: true, cost, msg: `${n.name}: crews will pass this tract with fiber (${units} units)`, tract: info, units, oltPorts: fp.ports };
+}
+// act('removeTract', {id, tract}): drop a tract from a node's service area (or call off a fiber hub's
+// pass of it). A fiber hub hands the tract's OLT ports back to its CO; nothing is refunded.
 function removeTract(S, { id, tract }, dry) {
   const G = S.state, n = S.nodeById.get(id);
-  if (!n || !n.tracts || !n.tracts.includes(tract)) return { ok: false, cost: 0, msg: 'That tract is not part of this area' };
-  if (dry) return { ok: true, cost: 0, msg: 'Remove this tract from the service area (its homes need another server)' };
-  n.tracts = n.tracts.filter(t => t !== tract);
+  const job = n ? tractJobs(S, n).find(p => p.apply.tract === tract) : null;
+  if (!n || !((n.tracts && n.tracts.includes(tract)) || job)) return { ok: false, cost: 0, msg: 'That tract is not part of this area' };
+  if (dry) return { ok: true, cost: 0, msg: job ? 'Call off the fiber pass of this tract' : 'Remove this tract from the service area (its homes need another server)' };
+  if (n.tracts) n.tracts = n.tracts.filter(t => t !== tract);
+  if (job) { G.projects = G.projects.filter(p => p !== job); G._rev.work = (G._rev.work || 0) + 1; }
+  const ports = n.tractPorts ? n.tractPorts[tract] || 0 : 0;
+  if (ports) {
+    const co = S.nodeById.get(n.parent);
+    if (co && co.olt) co.olt.ports = Math.max(0, co.olt.ports - ports);
+    n.oltPorts = Math.max(0, (n.oltPorts || 0) - ports);
+    delete n.tractPorts[tract];
+  }
   assignServing(S); G._rev.network++; G._rev.layer++;
-  return { ok: true, cost: 0, msg: 'Tract removed from the service area' };
+  return { ok: true, cost: 0, msg: job ? 'Fiber pass called off' : 'Tract removed from the service area' };
 }
 
 // ---------- flows ride the cables (N11) ----------
