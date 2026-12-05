@@ -51,11 +51,11 @@ export function createRenderer(canvas, sim) {
       const h = buildings.heightOf(o.id);
       return h !== undefined ? h : terrain.tileBase(o.x, o.y, o.foot || 1) + (BUILDING_KINDS[o.kind] ? BUILDING_KINDS[o.kind].height : 0.5);
     };
-    const particles = createParticles(sim, terrain, group, 3200);
     const fx = createFX(sim, U, terrain, group, heightOf);
     fx.onShake((v) => camCtl.shake(v));
     const overlays = createOverlays(sim, U, terrain, group, heightOf);
     const poles = createPoles(sim, U, terrain, group, { heightOf });
+    const particles = createParticles(sim, terrain, group, 3200, { poles, network }); // ride the drawn wires
     const crews = createCrews(sim, U, terrain, group, { heightOf, camera: () => camCtl.camera, pxPerUnit: () => camCtl.pxPerUnit * renderer.getPixelRatio(), dpr: () => renderer.getPixelRatio() });
     world = { group, terrain, buildings, trees, network, particles, fx, overlays, poles, crews, heightOf, map: sim.map };
     crews.setFocus(crewFocus);
