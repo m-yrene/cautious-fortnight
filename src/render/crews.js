@@ -383,6 +383,7 @@ const PARK_LANE = 0.24;  // a working truck pulls over a little further
 const CURB = 0.3;        // depot rows: parked along the curb
 const CORNER_R = 0.38;   // corners are rounded over this distance (tiles) on either side
 const JOIN_MAX = 2.5;    // a new route starting further than this from the truck: fade out and in
+const GAP_PAD = 0.45;    // an off-street piece of a route is left / rejoined this far from its ends (clear of the rounded corner)
 const GLIDE_MAX = 3.2;   // on-site moves up to this far are driven (straight along the street)
 const VS = 1.3;          // vehicles are drawn a little larger than life so they read at the default zoom
 const PS = 1.25;         // workers and cones
@@ -417,21 +418,29 @@ class Track {
     if (n >= this.cap) this._grow(this.cap * 2);
     this.raw[n * 2] = x; this.raw[n * 2 + 1] = z; this.n = n + 1;
   }
-  // offsets: interior vertices mitred; the ends offset along their segment's normal unless told not to
-  finish(lane, offStart, offEnd) {
+  // offsets: interior vertices mitred; the ends offset along their segment's normal unless told not to.
+  // laneOf(ax, az, bx, bz) (optional): the lane offset a segment may take (0 where a diagonal step squeezes
+  // between two lots); a vertex takes the smaller of its two segments' lanes.
+  finish(lane, offStart, offEnd, laneOf) {
     const n = this.n, r = this.raw, o = this.off, c = this.cum;
     c[0] = 0;
     for (let i = 1; i < n; i++) c[i] = c[i - 1] + Math.hypot(r[i * 2] - r[i * 2 - 2], r[i * 2 + 1] - r[i * 2 - 1]);
     this.len = n ? c[n - 1] : 0;
+    let lp = lane;
     for (let i = 0; i < n; i++) {
-      let ax = 0, az = 0, bx = 0, bz = 0, ha = false, hb = false;
+      let ax = 0, az = 0, bx = 0, bz = 0, ha = false, hb = false, ln = lane;
       if (i > 0) { const dx = r[i * 2] - r[i * 2 - 2], dz = r[i * 2 + 1] - r[i * 2 - 1], l = Math.hypot(dx, dz) || 1; ax = -dz / l; az = dx / l; ha = true; }
-      if (i < n - 1) { const dx = r[i * 2 + 2] - r[i * 2], dz = r[i * 2 + 3] - r[i * 2 + 1], l = Math.hypot(dx, dz) || 1; bx = -dz / l; bz = dx / l; hb = true; }
+      if (i < n - 1) {
+        const dx = r[i * 2 + 2] - r[i * 2], dz = r[i * 2 + 3] - r[i * 2 + 1], l = Math.hypot(dx, dz) || 1; bx = -dz / l; bz = dx / l; hb = true;
+        if (laneOf) ln = laneOf(r[i * 2], r[i * 2 + 1], r[i * 2 + 2], r[i * 2 + 3]);
+      }
+      const lv = ha && hb ? Math.min(lp, ln) : hb ? ln : lp;
+      lp = ln;
       let ox = 0, oz = 0;
       if (ha && hb) {
         const k2 = 1 + ax * bx + az * bz;
-        if (k2 < 0.3) { ox = bx * lane; oz = bz * lane; } else { ox = (ax + bx) * lane / k2; oz = (az + bz) * lane / k2; }
-      } else if (hb && offStart) { ox = bx * lane; oz = bz * lane; } else if (ha && offEnd) { ox = ax * lane; oz = az * lane; }
+        if (k2 < 0.3) { ox = bx * lv; oz = bz * lv; } else { ox = (ax + bx) * lv / k2; oz = (az + bz) * lv / k2; }
+      } else if (hb && offStart) { ox = bx * lv; oz = bz * lv; } else if (ha && offEnd) { ox = ax * lv; oz = az * lv; }
       o[i * 2] = r[i * 2] + ox; o[i * 2 + 1] = r[i * 2 + 1] + oz;
     }
     this.seg = 0; this.ver++;
@@ -578,8 +587,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
       slot: c.slot, kind: c.kind, seen: 0, type: c.kind === 'repair' ? 'svc' : 'bucket', crew: c,
       x: 0, z: 0, h: 0, y: 0, placed: false, vis: 0, hideF: 1, scale: 0, gone: false,
       pend: false, px: 0, pz: 0, ph: 0,                     // a pending jump (applied when faded out)
-      mode: 'rest', tr: new Track(), simRoute: null, pre: 0, simLen: 0, s: 0, sT: 0, s0: 0, autoTrack: false,
-      jx: 0, jz: 0, jd: 1,                                   // join offset onto a new route, decays with distance
+      mode: 'rest', tr: new Track(), gaps: [], simRoute: null, pre: 0, simLen: 0, s: 0, sT: 0, s0: 0, autoTrack: false,
       gx: 0, gz: 0, gh: 0, haveGoal: false, glideOK: true, creep: false, moving: false,
       yard: null, space: -1,
       key: -1, jobT: 0, nGoal: 0, goal: new Float32Array(6), boomT: 0, wy: Math.PI, wp: -0.035, wl: 0.27, deploy: 0,
@@ -611,20 +619,49 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     v.simRoute = c.route;
     const tr = v.tr, R = c.route;
     tr.begin();
-    let pre = 0;
-    // leaving a yard space: drive out along the street to the access tile first
-    if (v.yard && v.space >= 0 && v.mode !== 'track' && v.placed) {
+    // The sim's route may begin and end with a short hop off the street (from / to a point on a lot or a
+    // cross-country link): the truck drives the street part [kA, kB] only and waits out the hops.
+    const onSt = (k) => { const tx = Math.floor(R[k][0] + 0.5), ty = Math.floor(R[k][1] + 0.5); return drv(tx, ty) && !bad[ty * W + tx]; };
+    let kA = 0, kB = R.length - 1;
+    while (kA < kB && !onSt(kA)) kA++;
+    while (kB > kA && !onSt(kB)) kB--;
+    if (!onSt(kA)) { kA = 0; kB = R.length - 1; } // no street on it at all: as given
+    let simLen = 0, lead = 0;
+    for (let k = 1; k < R.length; k++) { simLen += Math.hypot(R[k][0] - R[k - 1][0], R[k][1] - R[k - 1][1]); if (k === kA) lead = simLen; }
+    let pre = -lead, joined = false, k0 = kA;
+    const r0x = R[kA][0] + 0.5, r0z = R[kA][1] + 0.5;
+    const far = !v.placed || (c.routeT || 0) * simLen - lead > Math.max(8, vDrive * 1.5);
+    // The track starts where the truck stands and reaches the route along the street (never across lots):
+    // leaving a yard space: out along the street to the access tile first
+    if (!far && v.yard && v.space >= 0 && v.mode !== 'track') {
       const sp = v.yard.slots[v.space], P = sp.path, n = P.length / 2;
-      if (Math.hypot(v.x - sp.x, v.z - sp.z) < 0.3 && Math.hypot(P[0] - (R[0][0] + 0.5), P[1] - (R[0][1] + 0.5)) < 0.75) {
-        for (let k = n - 1; k >= 0; k--) { tr.push(P[k * 2], P[k * 2 + 1]); if (k < n - 1) pre += Math.hypot(P[k * 2 + 2] - P[k * 2], P[k * 2 + 3] - P[k * 2 + 1]); }
+      if (Math.hypot(v.x - sp.x, v.z - sp.z) < 0.3 && Math.hypot(P[0] - r0x, P[1] - r0z) < 0.75) {
+        tr.push(v.x, v.z);
+        for (let k = n - 2; k >= 0; k--) tr.push(P[k * 2], P[k * 2 + 1]);
+        joined = true;
+      }
+    }
+    // anywhere else on a street close by: along the street tiles to the route's first street tile
+    if (!far && !joined && Math.hypot(v.x - r0x, v.z - r0z) <= JOIN_MAX) {
+      const jp = streetPath(Math.floor(v.x), Math.floor(v.z), Math.floor(r0x), Math.floor(r0z), 5);
+      if (jp) {
+        tr.push(v.x, v.z);
+        for (let k = 1; k < jp.length; k++) tr.push((jp[k] % W) + 0.5, ((jp[k] / W) | 0) + 0.5);
+        // already on that tile: straight on to the next route point (no hook back to the tile centre)
+        if (jp.length === 1 && kB > kA) k0 = kA + 1;
+        joined = true;
       }
     }
     freeSpace(v);
-    let simLen = 0;
-    for (let k = 0; k < R.length; k++) {
-      tr.push(R[k][0] + 0.5, R[k][1] + 0.5);
-      if (k) simLen += Math.hypot(R[k][0] - R[k - 1][0], R[k][1] - R[k - 1][1]);
+    // distance along the centre line from the truck to the route point R[k0], less the route's own
+    // distance to it: the sim's routeT then maps onto the track as pre + routeT * simLen
+    if (joined) {
+      const n = tr.n, r = tr.raw;
+      for (let k = 1; k < n; k++) pre += Math.hypot(r[k * 2] - r[k * 2 - 2], r[k * 2 + 1] - r[k * 2 - 1]);
+      pre += Math.hypot(R[k0][0] + 0.5 - r[n * 2 - 2], R[k0][1] + 0.5 - r[n * 2 - 1]);
+      if (k0 > kA) pre -= Math.hypot(R[k0][0] - R[kA][0], R[k0][1] - R[kA][1]);
     }
+    for (let k = k0; k <= kB; k++) tr.push(R[k][0] + 0.5, R[k][1] + 0.5);
     let offEnd = true;
     // heading back to the yard: the space is part of the drive
     if (c.state === 'return' && c.dest) {
@@ -636,19 +673,66 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
         offEnd = n < 2;
       }
     }
-    tr.finish(LANE, true, offEnd);
+    tr.finish(LANE, !joined, offEnd, laneOf);
     v.pre = pre; v.simLen = simLen; v.autoTrack = false;
-    const sT = pre + (c.routeT || 0) * simLen;
-    tr.at(0, _t);
-    const d0 = Math.hypot(v.x - _t[0], v.z - _t[1]);
-    if (!v.placed || d0 > JOIN_MAX || sT - pre > Math.max(8, vDrive * 1.5)) {
+    // pieces of the route that leave the street (the sim found no street path and went straight across):
+    // the truck does not drive those, it fades out before and in after (see the track move in update)
+    v.gaps.length = 0;
+    for (let i = 0; i + 1 < tr.n; i++) {
+      const r = tr.raw;
+      if (straightOK(r[i * 2], r[i * 2 + 1], r[i * 2 + 2], r[i * 2 + 3])) continue;
+      const a = Math.max(0, tr.cum[i] - GAP_PAD), b = Math.min(tr.len, tr.cum[i + 1] + GAP_PAD), g = v.gaps;
+      if (g.length && a <= g[g.length - 1]) g[g.length - 1] = b; else g.push(a, b);
+    }
+    if (joined) v.s = v.s0 = 0; // the track's first point is the truck itself
+    else {
+      // too far (or not on a street that leads there): fade out, and in on the route
+      const sT = Math.max(0, pre + (c.routeT || 0) * simLen);
       tr.at(sT, _t);
       jump(v, _t[0], _t[1], Math.atan2(_t[3], _t[2]));
-      v.s = v.s0 = sT; v.jx = v.jz = 0;
-    } else {
-      v.s = v.s0 = 0; v.jx = v.x - _t[0]; v.jz = v.z - _t[1]; v.jd = Math.max(1.5, d0 * 4);
+      v.s = v.s0 = sT;
     }
     v.mode = 'track';
+  }
+  // the lane offset a track segment may take: a diagonal step between two street tiles that only touch at
+  // a corner passes through that corner, so it keeps to the centre line unless the tile on its right is
+  // paved too (a street, or a half-paved corner tile of the diagonal boulevard)
+  const paved = (tx, ty) => drv(tx, ty) || !!(M.clear && tx >= 0 && ty >= 0 && tx < W && ty < H && M.clear[ty * W + tx]);
+  function laneOf(ax, az, bx, bz) {
+    const dx = bx - ax, dz = bz - az;
+    if (Math.abs(Math.abs(dx) - Math.abs(dz)) > 0.05 || Math.abs(dx) < 0.5) return LANE;
+    const sx = Math.sign(dx), sz = Math.sign(dz), n = Math.round(Math.abs(dx));
+    let x = Math.floor(ax), y = Math.floor(az);
+    for (let k = 0; k < n; k++, x += sx, y += sz) {
+      // the two tiles beside this step: (x + sx, y) and (x, y + sz); the right-hand one is on the normal (-dz, dx)
+      const right = (sx * 0.5) * -sz + (-sz * 0.5) * sx > 0 ? [x + sx, y] : [x, y + sz];
+      if (!paved(right[0], right[1])) return 0;
+    }
+    return LANE;
+  }
+  // street tiles from (ax, ay) to (bx, by), at most `max` steps (canDrive: decks straight through, diagonals
+  // only along a diagonal road); null when there is no such way. Breadth-first, a few dozen tiles at most.
+  const spPrev = new Map(), spQ = [];
+  function streetPath(ax, ay, bx, by, max) {
+    if (!drv(ax, ay) || !drv(bx, by) || bad[ay * W + ax] || bad[by * W + bx]) return null;
+    const a = ay * W + ax, b = by * W + bx;
+    if (a === b) return [a];
+    spPrev.clear(); spQ.length = 0;
+    spPrev.set(a, -1); spQ.push(a, 0);
+    for (let h = 0; h < spQ.length; h += 2) {
+      const i = spQ[h], d = spQ[h + 1], x = i % W, y = (i / W) | 0;
+      if (d >= max) continue;
+      for (let k = 0; k < 8; k++) {
+        const nx = x + D8[k][0], ny = y + D8[k][1];
+        if (!canDrive(M, x, y, nx, ny)) continue;
+        const j = ny * W + nx;
+        if (spPrev.has(j) || bad[j]) continue;
+        spPrev.set(j, i);
+        if (j === b) { const out = []; for (let c = b; c !== -1; c = spPrev.get(c)) out.push(c); return out.reverse(); }
+        spQ.push(j, d + 1);
+      }
+    }
+    return null;
   }
   // a short private drive (yard entry when the crew arrived without a route)
   function privateTrack(v, P) {
@@ -657,8 +741,8 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     tr.push(v.x, v.z);
     for (let k = 0; k < n; k++) tr.push(P[k * 2], P[k * 2 + 1]);
     tr.finish(LANE, false, false);
-    v.simRoute = null; v.pre = 0; v.simLen = 0; v.autoTrack = true;
-    v.s = v.s0 = 0; v.jx = v.jz = 0;
+    v.simRoute = null; v.pre = 0; v.simLen = 0; v.autoTrack = true; v.gaps.length = 0;
+    v.s = v.s0 = 0;
     v.mode = 'track';
   }
 
@@ -668,11 +752,11 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
   function workSite(v, c) {
     let x = c.x, z = c.z;
     let tx = Math.floor(x), ty = Math.floor(z);
-    // never park in the channel or on the sunken lanes: the nearest street tile instead
-    if (badAt(x, z)) {
-      let best = -1, bd = 1e9;
-      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) if (drv(tx + dx, ty + dy) && !bad[(ty + dy) * W + tx + dx] && dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = (ty + dy) * W + tx + dx; }
-      if (best >= 0) { tx = best % W; ty = (best / W) | 0; x = tx + 0.5; z = ty + 0.5; }
+    // the truck parks on a street: the work point's own tile, else the street tile nearest to it (a link
+    // across lots, the channel, the sunken lanes). Workers, cones' site and the bucket aim at the work itself.
+    if (!drv(tx, ty) || bad[ty * W + tx]) {
+      const j = nearestStreet(x, z);
+      if (j >= 0) { tx = j % W; ty = (j / W) | 0; x = tx + 0.5; z = ty + 0.5; }
     }
     // bucket goals: the pole top (communications space), then for an aerial drop the house attachment
     v.nGoal = 0;
@@ -696,9 +780,14 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
       setGoal(v, 0, t[0], terrain.groundH(t[0], t[1]) + COMM_H - 0.05, t[1]);
       v.nGoal = 1;
     }
+    // parked away from the work (a cross-country link): the boom stays folded, the crew walks over
+    if (v.nGoal && Math.hypot(v.goal[0] - x, v.goal[2] - z) > 1.5) v.nGoal = 0;
     // park on the right-hand side facing along the street, the work on the kerb side
     let h = alignHeading(tx, ty, c.heading || 0);
     let rx = -Math.sin(h), rz = Math.cos(h);
+    // the work point may be anywhere on the tile (a point along a link): keep its place along the street,
+    // but measure the lane from the street's centre line
+    { const cx = tx + 0.5, cz = ty + 0.5, al = Math.max(-0.4, Math.min(0.4, (x - cx) * rz - (z - cz) * rx)); x = cx + rz * al; z = cz - rx * al; }
     const moving = MOVING_STAGE[c.stage] || (c.stage === 'upgrade' && c.targetType === 'link');
     const sx = v.nGoal ? v.goal[0] : t ? t[0] : x, sz = v.nGoal ? v.goal[2] : t ? t[1] : z;
     if ((t || v.nGoal) && (!moving || c.stage === 'cable' || c.stage === 'feeder')) {
@@ -718,14 +807,27 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     v.gx = px; v.gz = pz; v.gh = wrap(h); v.haveGoal = true;
     v.creep = !!moving;
   }
-  // can the truck drive straight from where it is to (gx, gz) without leaving the street?
-  // (both ends on the street: every step on the street; a cross-country job: just never through the channel)
+  // the street tile (drivable, not the channel / sunken lanes) whose centre is nearest a world point; -1: none near
+  function nearestStreet(x, z) {
+    const tx = Math.floor(x), ty = Math.floor(z);
+    let best = -1, bd = 1e9;
+    for (let r = 1; r <= 12 && best < 0; r += r < 3 ? 2 : 3) {
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        const nx = tx + dx, ny = ty + dy;
+        if (!drv(nx, ny) || bad[ny * W + nx]) continue;
+        const d = (nx + 0.5 - x) * (nx + 0.5 - x) + (ny + 0.5 - z) * (ny + 0.5 - z);
+        if (d < bd) { bd = d; best = ny * W + nx; }
+      }
+    }
+    return best;
+  }
+  // can the truck drive straight from where it is to (x1, z1) without leaving the street? Both ends and
+  // every step between them on a street tile (a truck never crosses a lot: it fades out and in instead)
   function straightOK(x0, z0, x1, z1) {
-    const strict = drv(Math.floor(x0), Math.floor(z0)) && drv(Math.floor(x1), Math.floor(z1));
-    const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.3);
-    for (let k = 1; k < n; k++) {
+    const d = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.ceil(d / 0.1));
+    for (let k = 0; k <= n; k++) {
       const x = x0 + (x1 - x0) * k / n, z = z0 + (z1 - z0) * k / n, tx = Math.floor(x), tz = Math.floor(z);
-      if (strict ? !drv(tx, tz) : badAt(x, z)) return false;
+      if (!drv(tx, tz) || bad[tz * W + tx]) return false;
     }
     return true;
   }
@@ -946,6 +1048,10 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
         // arrived in the sim: finish the drive (and the way into the yard space) on screen
         v.sT = v.tr.len;
         if (st === 'idle' && !v.yard) { const y = yardAt(c.x, c.z); takeSpace(v, y); }
+      } else if (st === 'work' && !liveWork(c)) {
+        // a job that is over (the sim reports the slot as 'work' with no project for a step): stay put
+        if (!v.placed) { v.vis = 0; v.scale = 0; continue; }
+        v.key = -1;
       } else if (st === 'work') {
         // on site: park beside the pole / house (a new step of the job is a short drive along the street)
         freeSpace(v);
@@ -979,11 +1085,13 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
             const ds = Math.min(v.sT - v.s, cap * rdt);
             if (ds > 0) { v.s += ds; v.moving = true; }
           }
+          // off the street ahead: hop to where the route is back on it (fade out and in)
+          let hop = false;
+          for (let k = 0; k < v.gaps.length; k += 2) if (v.s > v.gaps[k] + 1e-3 && v.s < v.gaps[k + 1]) { v.s = v.gaps[k + 1]; hop = true; }
           v.tr.at(v.s, _t);
-          const w = v.jx || v.jz ? Math.max(0, 1 - (v.s - v.s0) / v.jd) : 0;
-          if (w <= 0) v.jx = v.jz = 0;
-          v.x = _t[0] + v.jx * w; v.z = _t[1] + v.jz * w;
-          if (v.moving || w > 0) v.h = turnToward(v.h, Math.atan2(_t[3], _t[2]), rdt * (8 + vDrive * 1.5));
+          if (hop) { v.moving = false; jump(v, _t[0], _t[1], Math.atan2(_t[3], _t[2])); }
+          else { v.x = _t[0]; v.z = _t[1]; }
+          if (v.moving) v.h = turnToward(v.h, Math.atan2(_t[3], _t[2]), rdt * (8 + vDrive * 1.5));
           if (!v.autoTrack && v.simRoute && v.s >= v.tr.len - 1e-3 && st !== 'drive' && st !== 'return') v.mode = 'rest';
           if (v.autoTrack && v.s >= v.tr.len - 1e-3) { v.mode = 'rest'; v.autoTrack = false; }
         } else if (v.mode === 'glide') {
@@ -1061,6 +1169,11 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     stats.viewMs = stats.viewMs * 0.95 + (tView - tStart) * 0.05;
     stats.vehicles = vehicles.size;
   }
+  // is this crew really on a job? (a 'work' slot whose project / repair target is gone reports stage 'idle')
+  function liveWork(c) {
+    if (c.state !== 'work' || c.stage === 'idle' || c.stage === 'return' || c.stage === 'drive') return false;
+    return c.kind !== 'line' || c.projectId != null;
+  }
   function workKey(c) {
     const t = c.target;
     const i = Math.floor(c.z) * W + Math.floor(c.x);
@@ -1071,11 +1184,12 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
   let ndOut = 0;
   function drawVehicle(v, c, time, night, adt, paused, nd) {
     ndOut = nd;
-    const working = c.state === 'work' && v.mode === 'rest' && !v.pend;
+    const onJob = liveWork(c);
+    const working = onJob && v.mode === 'rest' && !v.pend;
     // boom: bucket to the pole / drop, crane over the node; folded on the road
     const crane = v.type === 'crane';
     const boomStage = (v.type === 'bucket' && v.nGoal > 0) || crane;
-    const wantBoom = c.state === 'work' && boomStage && !v.pend && (working || (v.creep && v.mode === 'glide'));
+    const wantBoom = onJob && boomStage && !v.pend && (working || (v.creep && v.mode === 'glide'));
     v.boomT = clamp01(v.boomT + (wantBoom ? adt * 1.4 : -adt * 2.2));
     v.deploy = clamp01(v.deploy + (working ? adt * 2.2 : -adt * 4));
     if (working && v.boomT > 0.95) v.jobT += adt;
@@ -1087,7 +1201,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
     if (v.type === 'bucket' || crane) {
       const piv = crane ? CRANE_PIVOT : BUCKET_PIVOT;
       const yawS = Math.PI, pitchS = crane ? 0.12 : -0.035, lenS = crane ? 0.22 : 0.27;
-      if (v.boomT > 0 && c.state === 'work') {
+      if (v.boomT > 0 && onJob) {
         let P;
         if (crane) {
           const t = c.target || v.site;
@@ -1138,6 +1252,8 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
       else { ax = sx; az = sz; toWorld(v, 0, 0, _w2); ah = Math.atan2(sz - _w2[1], sx - _w2[0]); ax += Math.cos(ah) * -0.02; }
       addWorker(ax, az, ah, cs, atime * 2 + v.rph, 0);
       toWorld(v, -0.06, 0.17, _w2);
+      // the truck is parked on the street away from the work: the second worker stays around the site
+      { const fx = _w2[0] - sx, fz = _w2[1] - sz, fd = Math.hypot(fx, fz); if (fd > 1.6) { _w2[0] = sx + fx / fd * 0.45; _w2[1] = sz + fz / fd * 0.45; } }
       const ph = ((atime * 0.22 + v.rph) % 1 + 1) % 1, tri = ph < 0.5 ? ph * 2 : 2 - ph * 2, k = ease((tri - 0.15) / 0.7);
       const bx = _w2[0] + (sx - _w2[0]) * k, bz = _w2[1] + (sz - _w2[1]) * k;
       const walking = tri > 0.15 && tri < 0.85;
@@ -1162,7 +1278,7 @@ export function createCrews(sim, U, terrain, group, opts = {}) {
       addLight(_w[0], vy + 0.205 * VS * v.scale, _w[1], L_AMBER, (0.2 + 0.4 * night) * big, 7, (on ? 1 : 0.1) * (0.65 + 0.35 * night) * big);
       if (on && night > 0.05 && v.type === 'svc') pools.add(_w[0], terrain.groundH(_w[0], _w[1]) + 0.02, _w[1], 0, 0.7, 0.7, 0.4 * night, 0, L_AMBER);
     }
-    if (c.state !== 'work') return;
+    if (!onJob) return;
     if (night > 0.05 && working) {
       const wx = v.boomT > 0.5 ? v.tip[0] : v.site[0], wz = v.boomT > 0.5 ? v.tip[2] : v.site[1];
       pools.add(wx, terrain.groundH(wx, wz) + 0.02, wz, 0, 0.75, 0.75, 0.5 * night, 0, L_WORK);
