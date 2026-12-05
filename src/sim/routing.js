@@ -330,6 +330,28 @@ export function tractInfo(S, tid, n) {
   return info;
 }
 
+// Would a cabinet of `kind` at (x, y), fed from CO `parent` over `feederKft` of cable, reach every home of
+// tract `tid`? '' when it would, else the reason: the test addTract makes for a built cabinet, asked for a
+// site BEFORE anything is built (buildCabinet {tract, fit: true}: the Service Area tool's hand-placed cabinet).
+export function cabinetFit(S, kind, x, y, tid, parent, feederKft) {
+  if (kind === 'fdh') return '';
+  const tmp = { id: -1, type: 'cab', kind, x, y };
+  if (S._access) S._access.delete(-1);
+  const info = tractInfo(S, tid, tmp); // loops from this site's street tile (no feeder, no CO behind it yet)
+  if (S._access) S._access.delete(-1);
+  if (!info) return 'Pick a tract';
+  if (info.unreachable >= Math.max(1, info.lots)) return 'No street connects this spot to the tract\'s homes';
+  let worst = info.worstKft, reach = info.reachKft;
+  if (kind === 'sai') {
+    // a passive cross-connect: the loop runs on to the CO, whose loop power (and coils) set the reach
+    const tier = (parent && parent.powerTier) || 0;
+    worst = Math.round((worst + feederKft) * 10) / 10;
+    reach = POWER_TIERS[tier].reachKft + CABINETS.sai.reachBonus * tier;
+    if (parent && parent.coils && worst > reach) reach += COIL_EXTRA_KFT;
+  }
+  return worst <= reach ? '' : `Too far: the tract's far homes would be ${worst.toFixed(1)} kft from a cabinet here; its loops reach ${reach} kft`;
+}
+
 // the ACTIONS table (set by registerSimRouting; `var` so it exists before this module has evaluated —
 // actions.js registers while the import cycle is still being evaluated)
 var A;

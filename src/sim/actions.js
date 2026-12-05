@@ -10,7 +10,7 @@ import { clampRect, inRect, rectArea, fmtMoney, snapPath, clamp, rectIntersects 
 import { autoRoute, linkLenKft, coOf, nodeCenter, isLive, assignServing, nodeFoot } from './network.js';
 import { creditLimitOf, bbPrice } from './economy.js';
 import { removeLink, refreshOutages, isPowered, godDisaster } from './events.js';
-import { registerSimRouting } from './routing.js';
+import { registerSimRouting, cabinetFit } from './routing.js';
 import { inArea } from './areas.js';
 
 const ok = (cost, msg = '', extra = {}) => ({ ok: true, cost, msg, ...extra });
@@ -322,7 +322,7 @@ export const ACTIONS = {
     return ok(cost, `${name} under construction`, { id: co.id });
   },
 
-  buildCabinet(S, { kind, x, y, rect: wantRect, tract }, dry) {
+  buildCabinet(S, { kind, x, y, rect: wantRect, tract, fit }, dry) {
     const G = S.state, yr = G.time.year, def = CABINETS[kind];
     if (!def) return no('Unknown cabinet');
     const avail = kind === 'fdh' ? 2001 : def.year;
@@ -345,6 +345,8 @@ export const ACTIONS = {
     const [px, py] = nodeCenter(parent);
     const path = routeFor(S, [x, y], [Math.round(px), Math.round(py)]);
     const len = linkLenKft(path);
+    // fit: a cabinet the player sites by hand for a tract is refused where its loops would not reach
+    if (T && fit) { const why = cabinetFit(S, kind, x, y, tract, parent, len); if (why) return no(why); }
     const ug = G.rules.buildStyle === 'underground';
     let cost = def.cost + cableCost(S, len, medium, ug) + LINK_TIERS[tier].unitCost * nUnits;
     let extra = 0, oltPorts = 0;
