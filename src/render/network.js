@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { WIRELESS, PALETTE, ROAD, TERRAIN, LINK_TIER_ORDER } from '../config.js';
 import { poleSpot, powerAt, isCrossing } from '../sim/plant.js';
-import { WirePath, F_HID } from './wirepath.js';
+import { WirePath, F_HID, isFlag } from './wirepath.js';
 import { litMaterial, srgb } from './materials.js';
 import { Inst } from './instpool.js';
 import { coModel, hubModel, generatorModel, cabinetModel, cellTowerModel, poleModel } from './netmodels.js';
@@ -345,7 +345,7 @@ export function createNetwork(sim, U, terrain, group) {
         const sl = Math.hypot(bx - ax, bz - az);
         let d1 = d + sl;
         if (d1 > limit) { const u = (limit - d) / (sl || 1); bx = ax + (bx - ax) * u; by = ay + (by - ay) * u; bz = az + (bz - az) * u; d1 = limit; }
-        if (A[o + 3] !== F_HID) wb.seg(ax, ay, az, bx, by, bz, col, dmg, mode2, d, d1, w);
+        if (!isFlag(A[o + 3], F_HID)) wb.seg(ax, ay, az, bx, by, bz, col, dmg, mode2, d, d1, w);
         d += sl;
       }
     });
@@ -398,12 +398,13 @@ export function createNetwork(sim, U, terrain, group) {
     if (layer !== 'copper' && layer !== 'fiber') { rects.visible = false; return; }
     const rb = new Ribbon();
     for (const n of G.nodes) {
-      if (!n.rect || (n.type !== 'co' && n.type !== 'cab')) continue;
+      if (n.type !== 'co' && n.type !== 'cab') continue;
+      if (!n.rect && !(n.tracts && n.tracts.length)) continue;
       if (layer === 'copper' && n.type === 'cab' && n.kind === 'fdh') continue;
       if (layer === 'fiber' && n.type === 'cab' && n.kind !== 'fdh' && n.kind !== 'fttn') continue;
       const c = sim.layerColor(layer, n);
       const col = srgbLin(c === null || c === undefined ? 0xffffff : c);
-      rectOutline(rb, terrain, n.rect, n.type === 'co' ? 0.14 : 0.08, col);
+      areaOutline(rb, terrain, M, n, n.type === 'co' ? 0.14 : 0.08, col);
     }
     rects.geometry.dispose();
     rects.geometry = rb.geometry();
@@ -480,6 +481,40 @@ export function rectOutline(rb, terrain, r, w, col, lift = 0.1) {
   for (let x = x1; x > x0; x--) push(x, y1);
   for (let z = y1; z >= y0; z--) push(x0, z);
   rb.strip(pts, w, col);
+}
+
+// Outline of a node's whole service area: its rectangle ∪ the tracts it has taken in (sim/areas.js inArea;
+// a tract is drawn as its superblock rectangle M.tracts[id], streets inside it included). Traces the
+// boundary of the union: one strip per straight run of boundary edges, following the ground.
+export function areaOutline(rb, terrain, M, n, w, col, lift = 0.1) {
+  const rs = [];
+  if (n.rect) rs.push(n.rect);
+  if (n.tracts && M.tracts) for (const id of n.tracts) { const t = M.tracts[id]; if (t) rs.push(t); }
+  if (!rs.length) return;
+  if (rs.length === 1) { rectOutline(rb, terrain, rs[0], w, col, lift); return; }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const r of rs) { x0 = Math.min(x0, r.x0); y0 = Math.min(y0, r.y0); x1 = Math.max(x1, r.x1); y1 = Math.max(y1, r.y1); }
+  // mask with a one-tile empty border
+  const mw = x1 - x0 + 3, mh = y1 - y0 + 3, m = new Uint8Array(mw * mh);
+  for (const r of rs) for (let y = r.y0; y <= r.y1; y++) m.fill(1, (y - y0 + 1) * mw + (r.x0 - x0 + 1), (y - y0 + 1) * mw + (r.x1 - x0 + 2));
+  const P = (x, z) => [x, terrain.groundH(x, z) + lift, z];
+  // horizontal boundary edges (between rows), then vertical ones (between columns), merged into runs
+  for (let j = 1; j < mh; j++) {
+    let run = null;
+    for (let i = 0; i <= mw; i++) {
+      const e = i < mw && m[j * mw + i] !== m[(j - 1) * mw + i];
+      if (e) { if (!run) run = [P(x0 - 1 + i, y0 - 1 + j)]; run.push(P(x0 + i, y0 - 1 + j)); }
+      else if (run) { rb.strip(run, w, col); run = null; }
+    }
+  }
+  for (let i = 1; i < mw; i++) {
+    let run = null;
+    for (let j = 0; j <= mh; j++) {
+      const e = j < mh && m[j * mw + i] !== m[j * mw + i - 1];
+      if (e) { if (!run) run = [P(x0 - 1 + i, y0 - 1 + j)]; run.push(P(x0 - 1 + i, y0 + j)); }
+      else if (run) { rb.strip(run, w, col); run = null; }
+    }
+  }
 }
 
 export { PALETTE };
