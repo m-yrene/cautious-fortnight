@@ -127,7 +127,7 @@ export function monthly(S) {
 
   // ---- demand constants ----
   const vDes = curveAt(DEMAND.voiceDesire, y), bizV = curveAt(DEMAND.bizVoice, y);
-  const dDes = curveAt(DEMAND.dialDesire, y), bDes = y >= 1998.9 ? curveAt(DEMAND.bbDesire, y) : 0;
+  const dDes = curveAt(DEMAND.dialDesire, y), bDes = y >= DEMAND.bbLaunch ? curveAt(DEMAND.bbDesire, y) : G.rd.dsl ? curveAt(DEMAND.bbDesireRd, y) : 0;
   const expect = curveAtLog(DEMAND.bbExpect, Math.max(1999, y));
   const cableSpd = y >= 1999 ? curveAt(CABLE.speed, y) : 0;
   const cablePrice = curveAt(CABLE.price, y);
@@ -520,7 +520,7 @@ function aging(S) {
     if (mid && (M.hazard[M.idx(mid[0], mid[1])] & HAZARD.FLOOD) && l.medium === 'copper') rate *= 1.5;
     l.cond = Math.max(0.02, (l.cond ?? 1) - rate / 12);
     const p = l.lenKft * 0.0035 * Math.pow(1 - l.cond, 2) * (l.ug ? 0.6 : 1.4);
-    if (!l.dmg && rng() < p) { l.dmg = 1; l.dmgCause = 'Cable fault'; S.news(`Cable fault on the ${linkName(S, l)}. Repair crew dispatched.`, 'fault', l.path[0][0], l.path[0][1]); }
+    if (!l.dmg && rng() < p) { l.dmg = 1; l.dmgCause = 'Cable fault'; G._rev.network++; G._rev.layer++; S.news(`Cable fault on the ${linkName(S, l)}. Repair crew dispatched.`, 'fault', l.path[0][0], l.path[0][1]); }
   }
   for (const n of G.nodes) {
     if (n.constructing || n.type === 'tower' || n.type === 'hub') continue;
@@ -528,7 +528,7 @@ function aging(S) {
     n.plantCond = Math.max(0.05, (n.plantCond ?? 1) - (n.plantUG ? 0.013 : 0.02) / 12);
     if (n.type === 'cab') {
       n.cond = Math.max(0.05, (n.cond ?? 1) - 0.025 / 12);
-      if (!n.dmg && rng() < 0.004 * Math.pow(1 - n.cond, 2) * 4) { n.dmg = 1; n.dmgCause = 'Cabinet failure'; S.news(`${n.name} failed. Crews are on it.`, 'fault', n.x, n.y); }
+      if (!n.dmg && rng() < 0.004 * Math.pow(1 - n.cond, 2) * 4) { n.dmg = 1; n.dmgCause = 'Cabinet failure'; G._rev.network++; G._rev.layer++; S.news(`${n.name} failed. Crews are on it.`, 'fault', n.x, n.y); }
     }
   }
   // per-building copper condition follows its serving plant

@@ -96,18 +96,28 @@ export function assignServing(S) {
     let nd = 0, nf = 0; for (const k in G.dist) nd++; for (const k in G.fdist || {}) nf++;
     S._cableBatch = Math.floor(nd / LOOP.cableBatch); S._fiberBatch = Math.floor(nf / LOOP.cableBatch);
   }
-  // loops only need recomputing when the cable batch, a node, its link or its area changed
+  // loops only need recomputing when the cable batch, a node, its kind (only a passive cross-connect adds
+  // its feeder to the loop), its link (and that feeder's length) or its area (rect, tracts) changed
   let ep = S._cableBatch * 7919 + S._fiberBatch * 104729;
+  const mix = v => { ep = (ep * 31 + v) % 2147483647; };
   for (const n of G.nodes) if (n.type === 'co' || n.type === 'cab') {
     const r = n.rect;
-    ep = (ep * 31 + n.id * 17 + (n.link || 0) * 13 + (n.parent || 0) + (n.constructing ? 7 : 0) + (r ? r.x0 + r.y0 * 3 + r.x1 * 5 + r.y1 * 11 : 0) + (n.tracts ? n.tracts.length * 101 : 0)) % 2147483647;
+    mix(n.id * 17 + (n.link || 0) * 13 + (n.parent || 0) + (n.constructing ? 7 : 0) + (r ? r.x0 + r.y0 * 3 + r.x1 * 5 + r.y1 * 11 : 0));
+    const kind = n.kind || n.type;
+    for (let i = 0; i < kind.length; i++) mix(kind.charCodeAt(i));
+    if (n.tracts) for (const t of n.tracts) mix(t * 101 + 3);
+    if (n.kind === 'sai') { const l = S.linkById.get(n.link); if (l) mix(Math.round((l.lenKft || 0) * 100)); }
   }
   const epoch = ep;
   beginLoopPass(S);
   const cos = G.nodes.filter(n => n.type === 'co' && isLive(n));
   const cabs = G.nodes.filter(n => n.type === 'cab' && isLive(n) && connected(S, n));
   const copperCabs = cabs.filter(c => c.kind !== 'fdh' && !c.retired && c.spliced !== false).sort((a, b) => rectArea(a.rect) - rectArea(b.rect));
-  const fdhs = cabs.filter(c => c.kind === 'fdh');
+  // Fiber hubs: connected ones first (they pass homes: fnode, cutover). A hub that still stands but has no
+  // live feeder right now (re-homing, feeder demolished) keeps the homes already cut over to it: they stay
+  // on fiber, out of service (refreshOutages: 'Disconnected'), until it is fed again.
+  const fdhLive = cabs.filter(c => c.kind === 'fdh'), nFdhLive = fdhLive.length;
+  const fdhs = fdhLive.concat(G.nodes.filter(n => n.type === 'cab' && n.kind === 'fdh' && isLive(n) && !connected(S, n)));
   // tile → first cabinet (in precedence order) whose area (rect + tracts, see inArea) covers it
   const W = S.map.W;
   ensureTracts(S.map);
@@ -122,10 +132,11 @@ export function assignServing(S) {
         const d = manhattan(b.x, b.y, c.x, c.y); if (d < best) { best = d; cn = c; }
       }
     }
-    const fn = fdhAt[bi] >= 0 ? fdhs[fdhAt[bi]] : null;
+    let fn = fdhAt[bi] >= 0 ? fdhs[fdhAt[bi]] : null;
+    if (fn && fdhAt[bi] >= nFdhLive && !b.fiber) fn = null; // a disconnected hub passes no new homes
     b.cnode = cn ? cn.id : null;
     b.fnode = fn ? fn.id : null;
-    if (!fn) b.fiber = false;
+    if (!fn) b.fiber = false; // hub gone, or its area no longer covers this home: back to copper
     if (b.fiber && fn) {
       b.node = fn.id; b.loopKft = cachedLoop(S, b, fn, epoch); b.coiled = false; b.reach = 99; b.voiceQ = 1;
       continue;
@@ -168,6 +179,9 @@ function altLoop(S, b, n, epoch) {
   return v;
 }
 
+// Year VDSL2 vectoring works from: funded R&D brings it forward (ACCESS.vdslv.rdYear).
+export function vectoringYear(G) { return G.rd && G.rd.vector ? ACCESS.vdslv.rdYear : ACCESS.vdslv.year; }
+
 // What broadband tech and speed (Mbps) can this building get from us right now?
 export function bbCapability(S, b) {
   const G = S.state, y = G.time.year;
@@ -192,7 +206,7 @@ export function bbCapability(S, b) {
     return { tech: 'none', mbps: 0, host: null };
   }
   let tech = host.dslTech || 'adsl';
-  if (host.kind === 'fttn') tech = host.vectoring && y >= ACCESS.vdslv.year ? 'vdslv' : 'vdsl';
+  if (host.kind === 'fttn') tech = host.vectoring && y >= vectoringYear(G) ? 'vdslv' : 'vdsl';
   const age = 1 + (1 - (b.copperCond ?? 1)) * 0.5;
   const mbps = curveAt(ACCESS[tech].curve, b.loopKft * age);
   return { tech: mbps > 0 ? tech : 'none', mbps, host };
