@@ -11,7 +11,32 @@ const STATE = {
   idle: ['Parked at the depot', ''],
 };
 const STATE_SHORT = { drive: 'Driving', work: 'Working', return: 'Returning', idle: 'Parked' };
-export const crewName = c => `${c.kind === 'repair' ? 'Repair' : 'Line'} crew ${c.slot + 1}`;
+// Crews are numbered per kind (Line crew 1, 2, 3 · Repair crew 1), not by the sim's global truck slot.
+// A crew keeps its number for as long as it is employed (firing crew 2 leaves crew 3 as crew 3); a new
+// hire takes the lowest free number. The numbers belong to one game (sim.state) and are display only.
+const numbers = new WeakMap(); // sim.state -> { line: Map(slot -> n), repair: Map(slot -> n) }
+function crewNumbers(sim, crews) {
+  let N = numbers.get(sim.state);
+  if (!N) { N = { line: new Map(), repair: new Map() }; numbers.set(sim.state, N); }
+  for (const kind of ['line', 'repair']) {
+    const m = N[kind], mine = crews.filter(c => (c.kind === 'repair' ? 'repair' : 'line') === kind).sort((a, b) => a.slot - b.slot);
+    const live = new Set(mine.map(c => c.slot));
+    for (const slot of [...m.keys()]) if (!live.has(slot)) m.delete(slot);
+    const used = new Set(m.values());
+    for (const c of mine) if (!m.has(c.slot)) { let n = 1; while (used.has(n)) n++; used.add(n); m.set(c.slot, n); }
+  }
+  return N;
+}
+function workCrews(sim) {
+  let wv = null;
+  try { wv = sim.workView ? sim.workView() : null; } catch (e) { wv = null; }
+  return wv ? wv.crews : [];
+}
+export const crewName = (sim, c, crews) => {
+  const kind = c.kind === 'repair' ? 'repair' : 'line';
+  const n = crewNumbers(sim, crews || workCrews(sim))[kind].get(c.slot);
+  return `${kind === 'repair' ? 'Repair' : 'Line'} crew ${n != null ? n : c.slot + 1}`;
+};
 
 // Length of a tile route (tile units) and how much of it is left at routeT.
 function routeLeft(c) {
@@ -63,7 +88,7 @@ export function crewInspect(sim, slot, routeShown) {
   }
   const bars = busy ? [{ label: c.kind === 'repair' ? 'Repaired' : 'Progress', value: c.progress || 0, text: Math.round((c.progress || 0) * 100) + '%', tone: 'good' }] : [];
   return {
-    title: crewName(c), subtitle: `${c.kind === 'repair' ? 'Repair truck' : 'Line truck (bucket)'} · ${STATE_SHORT[c.state] || c.state}`,
+    title: crewName(sim, c), subtitle: `${c.kind === 'repair' ? 'Repair truck' : 'Line truck (bucket)'} · ${STATE_SHORT[c.state] || c.state}`,
     rows, bars, actions: [], terms: [], focus: { x: c.x - 0.5, y: c.z - 0.5 }, crew: c,
     note: routeShown && (c.state === 'drive' || c.state === 'return') ? 'Its route and where it is heading are drawn on the map.' : '',
   };
@@ -77,7 +102,7 @@ export function createCrewList(ui) {
   const el = h('div.crew-list.panel', { role: 'dialog', 'aria-label': 'Crews' },
     h('div.panel-head', icon('truck'), h('h2', { text: 'Crews' }), h('button.icon-btn', { 'aria-label': 'Close', tip: 'Close (Esc)', onclick: () => close() }, icon('close'))),
     h('div.crl-body', sum, list,
-      h('div.btn-row.crl-foot', h('button.btn.btn-small', { onclick: () => { close(); ui.togglePanel('company'); } }, icon('company'), 'Hire or lay off crews…'))));
+      h('div.btn-row.crl-foot', h('button.btn.btn-small', { onclick: () => { close(); ui.openPanel('company'); } }, icon('company'), 'Hire or lay off crews…'))));
   el.hidden = true;
   ui.layer.appendChild(el);
   let anchor = null, t = 0;
@@ -116,7 +141,8 @@ export function createCrewList(ui) {
     }, (b, c) => {
       if (b._kind !== c.kind) { b._kind = c.kind; b.children[0].replaceChildren(icon(c.kind === 'repair' ? 'bolt' : 'truck')); }
       b._slot = c.slot;
-      setText(b.children[1], crewName(c));
+      const name = crewName(sim, c, wv.crews);
+      setText(b.children[1], name);
       setText(b.children[2], STATE_SHORT[c.state] || c.state);
       setTone(b.children[2], (STATE[c.state] || [])[1] || '');
       const busy = c.projectId != null || c.targetId != null;
@@ -124,7 +150,7 @@ export function createCrewList(ui) {
       b.children[4].hidden = !busy;
       b.children[4].firstChild.style.width = ((busy ? c.progress || 0 : 0) * 100).toFixed(1) + '%';
       b.classList.toggle('on', sel === c.slot);
-      b.dataset.tip = `${crewName(c)}: ${(STATE[c.state] || [c.state])[0]}${busy ? `\n${c.label} · ${Math.round((c.progress || 0) * 100)}%` : ''}\nClick to look at the truck and open its card.`;
+      b.dataset.tip = `${name}: ${(STATE[c.state] || [c.state])[0]}${busy ? `\n${c.label} · ${Math.round((c.progress || 0) * 100)}%` : ''}\nClick to look at the truck and open its card.`;
     });
   }
   return {

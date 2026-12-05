@@ -205,6 +205,7 @@ body.w2k .pl-ui .vfd-dial { box-shadow: none; opacity: 1; }
 body.w2k .pl-ui .hud-speed { border: 0; box-shadow: inset 1px 0 var(--sh), inset 2px 0 var(--hl), inset -1px 0 var(--hl), inset -2px 0 var(--sh); padding: 0 8px; }
 body.w2k .pl-ui .sp-btn { width: 30px; height: 26px; background: var(--face); color: #000; border: 0; box-shadow: var(--raised); font: bold 11px var(--font); }
 body.w2k .pl-ui .sp-btn:hover { background: var(--face); color: #000; }
+body.w2k .pl-ui .sp-btn:disabled, body.w2k .pl-ui .sp-btn:disabled:hover { opacity: 1; background: var(--face); color: #808080; text-shadow: 1px 1px 0 #fff; }
 body.w2k .pl-ui .sp-btn.on { box-shadow: var(--pressed); background: var(--dither); color: #000; }
 body.w2k .pl-ui .auto-badge { background: #FFFFE1; color: #000; border: 1px solid #000; box-shadow: 2px 2px 0 rgba(0, 0, 0, .2); font: bold 10px var(--font); letter-spacing: 0; }
 body.w2k .pl-ui .hud-cell { padding: 0 8px; }

@@ -83,6 +83,7 @@ kbd { font: 600 10px/1 var(--mono); padding: 2px 4px; border-radius: 3px; border
 .sp-btn { width: 32px; height: 28px; display: grid; place-items: center; font: 700 12px var(--mono); color: var(--on-slate-2); background: var(--slate-2); border: 1px solid var(--slate-line); border-radius: 3px; cursor: pointer; padding: 0; }
 .sp-btn .ico { width: 14px; height: 14px; }
 .sp-btn:hover { color: #fff; background: var(--slate-3); }
+.sp-btn:disabled, .sp-btn:disabled:hover { opacity: .45; cursor: not-allowed; color: var(--on-slate-2); background: var(--slate-2); }
 .sp-btn.on { color: #1b1300; background: var(--amber); border-color: var(--amber-dim); box-shadow: 0 0 8px rgba(255, 176, 0, .45); }
 .auto-badge { position: absolute; left: 50%; top: 100%; transform: translate(-50%, 6px); white-space: nowrap; font: 700 10px/1 var(--mono); letter-spacing: .1em; padding: 4px 7px; border-radius: 3px; background: var(--amber); color: #1b1300; box-shadow: 0 2px 8px rgba(0, 0, 0, .4); animation: blink 1.6s steps(2, start) infinite; pointer-events: auto; }
 @keyframes blink { 50% { opacity: .55; } }

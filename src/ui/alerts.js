@@ -1,4 +1,5 @@
-// Alert cards: sim.state.alerts[0] as a modal (or compact card), plus the game-over results screen.
+// Alert cards: the first pending decision of sim.state.alerts as a modal, else its first compact card
+// (a compact card never hides a required decision queued behind it), plus the game-over results screen.
 import { h, icon, glossText, termChip, money, fmtNum } from './dom.js';
 import { GLOSSARY, GRADES } from '../config.js';
 
@@ -14,6 +15,11 @@ export function createAlerts(ui) {
   const compactHost = h('div.alert-compact-host');
   ui.layer.append(backdrop, compactHost);
   let shownId = null, card = null;
+  // the results card of a finished game that was loaded after its game-over alert had been answered
+  let results = null;
+  const isModal = a => !COMPACT.has(a.kind || 'auto');
+  const queue = () => (sim.state && sim.state.alerts) || [];
+  const current = () => queue().find(isModal) || results || queue()[0] || null;
 
   function close() {
     if (card) card.remove();
@@ -23,6 +29,7 @@ export function createAlerts(ui) {
   }
 
   function choose(al, c) {
+    if (al.synthetic) { results = null; close(); ui.afterAlert(); return; }
     const r = sim.act('alert', { id: al.id, choice: c.key });
     if (r && r.ok === false && r.msg) ui.toast(r.msg, 'bad');
     if (al.focus && /show me/i.test(c.label || '')) ui.focus(al.focus.x, al.focus.y);
@@ -36,7 +43,7 @@ export function createAlerts(ui) {
     if (kind === 'gameover') return buildGameOver(al);
     const compact = COMPACT.has(kind);
     const yr = Math.floor(al.y || sim.state.time.year);
-    const more = sim.state.alerts.length - 1;
+    const more = queue().length - 1;
     const head = h('div.al-head',
       h('div.al-kicker', kind === 'era' ? `Era shift · ${yr}` : (KIND_LABEL[kind] || 'Notice')),
       more > 0 ? h('div.al-more', { text: `+${more} more` }) : null);
@@ -96,11 +103,13 @@ export function createAlerts(ui) {
   return {
     get open() { return !!card && !card.classList.contains('al-compact'); },
     get id() { return shownId; },
+    // a required decision (anything but a compact card) is waiting, shown yet or not
+    get pendingModal() { return !!results || queue().some(isModal); },
+    showResults() { results = { id: 'results', kind: 'gameover', synthetic: true }; },
     close,
-    reset() { close(); },
+    reset() { results = null; close(); },
     frame() {
-      const G = sim.state;
-      const al = G && G.alerts && G.alerts[0];
+      const al = current();
       const id = al ? al.id : null;
       if (id === shownId) return;
       close();
